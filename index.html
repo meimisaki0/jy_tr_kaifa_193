@@ -3911,7 +3911,7 @@
             return { id: makeId(), symbol: "", posLimit: "", share: "", slots: [emptySlot(), emptySlot(), emptySlot()], schedule: defaultSchedule(fb) };
         }
         function emptyNode(fb) {
-            return { id: makeId(), symbol: "", posLimit: "", vote: [null, "n", "n"], gear: "full", slots: [emptySlot(), emptySlot(), emptySlot()], children: [], schedule: defaultSchedule(fb) };
+            return { id: makeId(), symbol: "", posLimit: "", vote: ["1", "0", "n", "n"], gear: "full", slots: [emptySlot(), emptySlot(), emptySlot()], children: [], schedule: defaultSchedule(fb) };
         }
 
         function defaultTree(fb) {
@@ -4078,14 +4078,23 @@
             { v: "none", label: "下下空", coef: 0 }
         ];
 
+        /* 评级 4 票：[第一部分第1票, 第一部分第2票, 第二部分票, 第三部分票] */
         function normalizeVoteArr(raw) {
-            const out = [null, "n", "n"];
+            const out = ["1", "0", "n", "n"];
             if (!Array.isArray(raw)) return out;
-            for (let i = 0; i < 3; i++) {
-                const v = raw[i];
-                if (i === 0) out[0] = (v === 1 || v === "1") ? "1" : ((v === 0 || v === "0") ? "0" : null);
-                else out[i] = (v === 1 || v === "1") ? "1" : ((v === 0 || v === "0") ? "0" : "n");
+            const norm = v => (v === 1 || v === "1") ? "1" : ((v === 0 || v === "0") ? "0" : "n");
+            if (raw.length >= 4) {
+                out[0] = norm(raw[0]) === "n" ? "1" : norm(raw[0]);
+                out[1] = norm(raw[1]) === "n" ? "0" : norm(raw[1]);
+                out[2] = norm(raw[2]);
+                out[3] = norm(raw[3]);
+                return out;
             }
+            /* 旧 3 槽数据：第 1 槽为第一部分合并票，第 2 槽为第二部分票 */
+            const old0 = raw[0];
+            if (old0 === 1 || old0 === "1") { out[0] = "1"; out[1] = "1"; }
+            else if (old0 === 0 || old0 === "0") { out[0] = "0"; out[1] = "0"; }
+            out[2] = norm(raw[1]);
             return out;
         }
         function normalizeGear(raw) {
@@ -4096,12 +4105,14 @@
             for (const g of CAT2_GEARS) if (g.v === gear) return g.coef;
             return 1;
         }
-        /* 两票评级：多=+1、空=-1、中/未选=0，净分 +2强多 +1多 0中 -1空 -2强空 */
+        /* 三部分评级：第一部分 2 票（2多=多 +1、2空=空 -1、多空=中 0）+ 第二/第三部分各 1 票；净分 ±2 强多/强空 */
         function cat2RatingKey(node) {
             const v = normalizeVoteArr(node && node.vote);
             let net = 0;
-            if (v[0] === "1") net += 1; else if (v[0] === "0") net -= 1;
-            if (v[1] === "1") net += 1; else if (v[1] === "0") net -= 1;
+            const p1 = (v[0] === "1" ? 1 : -1) + (v[1] === "1" ? 1 : -1);
+            net += p1 > 0 ? 1 : (p1 < 0 ? -1 : 0);
+            if (v[2] === "1") net += 1; else if (v[2] === "0") net -= 1;
+            if (v[3] === "1") net += 1; else if (v[3] === "0") net -= 1;
             if (net >= 2) return "qd";
             if (net === 1) return "d";
             if (net <= -2) return "qk";
@@ -4164,7 +4175,7 @@
                 const m = CAT2_ROWS[i];
                 if (!m) continue;
                 if (!String(n.symbol || "").trim()) n.symbol = m.label;
-                if (!Array.isArray(n.vote)) n.vote = [null, "n", "n"];
+                n.vote = normalizeVoteArr(n.vote);
                 if (!n.gear) n.gear = "full";
                 for (const ch of (n.children || [])) { if (ch.share == null) ch.share = ""; }
             }
@@ -5406,11 +5417,13 @@
             h += '<span class="cat2-grade-sym">' + esc(meta.grade) + '</span>';
             h += '<span class="cat2-qty">' + esc(meta.qty) + '</span>';
             h += '<div class="cat2-vote-grp">'
-                + voteBtnHtml(node.id, 0, "1", "多", v[0] === "1" ? "on-long" : "")
-                + voteBtnHtml(node.id, 0, "0", "空", v[0] === "0" ? "on-short" : "")
+                + voteBtnHtml(node.id, 0, v[0], voteLabel(v[0]), voteCls(v[0]))
+                + voteBtnHtml(node.id, 1, v[1], voteLabel(v[1]), voteCls(v[1]))
                 + "</div>";
-            h += '<div class="cat2-vote-grp">' + voteBtnHtml(node.id, 1, "", voteLabel(v[1]), voteCls(v[1])) + "</div>";
-            h += '<div class="cat2-vote-grp cat2-vote-display"><span class="cat2-result">' + cat2VoteOutcome(node) + '</span></div>';
+            h += '<div class="cat2-vote-grp">' + voteBtnHtml(node.id, 2, v[2], voteLabel(v[2]), voteCls(v[2])) + "</div>";
+            h += '<div class="cat2-vote-grp cat2-vote-display">'
+                + voteBtnHtml(node.id, 3, v[3], voteLabel(v[3]), voteCls(v[3]))
+                + '<span class="cat2-result">' + cat2VoteOutcome(node) + "</span></div>";
             h += '<span class="cat2-ladder" title="大类仓位：由评级自动确定">' + cat2LadderPos(idx, node) + '</span>';
             h += '</span><span class="cat2-sep"></span>';
             h += '<select class="inp cat2-gear" data-cat2="gear" data-cat="2" data-id="' + esc(node.id) + '">';
@@ -5577,10 +5590,9 @@
                     if (act === "vote") {
                         const f = findInTree("2", id); if (!f) return;
                         const vi = Number(btn.getAttribute("data-vidx"));
-                        const val = btn.getAttribute("data-val");
-                        if (!Array.isArray(f.node.vote)) f.node.vote = [null, "n", "n"];
-                        if (vi === 0) {
-                            f.node.vote[0] = (f.node.vote[0] === val) ? null : val;
+                        f.node.vote = normalizeVoteArr(f.node.vote);
+                        if (vi === 0 || vi === 1) {
+                            f.node.vote[vi] = f.node.vote[vi] === "1" ? "0" : "1";
                         } else {
                             const cur = f.node.vote[vi] || "n";
                             f.node.vote[vi] = cur === "n" ? "1" : (cur === "1" ? "0" : "n");

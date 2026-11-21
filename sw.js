@@ -1,6 +1,6 @@
 // Service Worker — 仓位管理器 PWA
 // 策略：network-first（优先网络，离线回退缓存），确保版本一致性
-const CACHE_NAME = 'pos-mgr-v6';
+const CACHE_NAME = 'pos-mgr-v7';
 const ASSETS = [
     './',
     './index.html',
