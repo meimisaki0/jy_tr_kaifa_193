@@ -4154,13 +4154,17 @@
             const rows = state.tree["2"] || [];
             for (let i = 0; i < rows.length; i++) {
                 const n = rows[i];
-                const hold = round2(cat2LadderPos(i, n) * cat2GearCoef(n.gear));
+                const ladder = cat2LadderPos(i, n);
+                const hold = round2(ladder * cat2GearCoef(n.gear));
                 const chs = n.children || [];
                 let sum = 0;
                 for (const ch of chs) {
                     const share = toNum(ch.share);
-                    const p = Number.isFinite(share) && share > 0 ? round2(hold * Math.min(share, 100) / 100) : 0;
+                    const ratio = Number.isFinite(share) && share > 0 ? Math.min(share, 100) / 100 : 0;
+                    const p = ratio > 0 ? round2(hold * ratio) : 0;
                     getSlot(ch, 0).pos = p > 0 ? String(p) : "";
+                    /* 子类上限 = 大类仓位(评级阶梯) × 大类占比；展示、校验、存储共用此值 */
+                    ch.posLimit = String(round2(ladder * ratio));
                     sum += p;
                 }
                 const val = chs.length ? round2(sum) : hold;
@@ -5477,7 +5481,7 @@
             h += symbolSelectHtml("2", child, parentIdx, "inp inp-sym");
             h += shareSelectHtml(child, parentId);
             h += '<span class="lbl"></span>';
-            h += '<input class="inp inp-lim mono" data-cat2="childcap" data-cat="2" data-id="' + esc(child.id) + '" data-pid="' + esc(parentId) + '" placeholder="上限" value="' + esc(child.posLimit || "") + '" inputmode="decimal" title="子类仓位上限%">';
+            h += '<input class="inp inp-lim mono cat2-childcap" readonly tabindex="-1" value="' + esc(child.posLimit || "0") + '" title="子类仓位上限% = 大类仓位 × 大类占比（自动计算，不可编辑）">';
             h += '<span class="cat2-child-pos mono" title="子类仓位 = 大类占比 × 大类仓位（自动计算）">' + (getSlot(child, 0).pos || "0") + '</span>';
             h += moreHtml("2", child, { parentId: parentId });
             return h + "</div>";
@@ -5685,22 +5689,6 @@
                             const f = findInTree("2", id); if (!f) return;
                             f.node.gear = normalizeGear(el.value);
                             recalcCat2(); debouncedSave(); renderTreeCat("2"); refreshPosSummariesOnly();
-                        });
-                        return;
-                    }
-                    if (kind === "childcap") {
-                        el.addEventListener("input", () => {
-                            const f = findInTree("2", id); if (!f) return;
-                            const raw = String(el.value).trim();
-                            if (raw !== "" && !isNonNegativePosStr(raw)) { el.value = f.node.posLimit || ""; return; }
-                            f.node.posLimit = raw;
-                            debouncedSave();
-                        });
-                        el.addEventListener("blur", () => {
-                            const f = findInTree("2", id); if (!f) return;
-                            f.node.posLimit = normalizePosLimitStr(el.value, CAT_LIMIT_MAX);
-                            el.value = f.node.posLimit;
-                            debouncedSave();
                         });
                         return;
                     }
