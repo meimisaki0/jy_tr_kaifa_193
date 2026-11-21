@@ -754,9 +754,11 @@
             text-align: center;
             font-family: ui-monospace, monospace;
             font-weight: 700;
+            color: var(--accent2);
         }
 
         select.inp.cat1-pos-sel {
+            font-weight: 700;
             color: var(--gold2);
         }
 
@@ -789,8 +791,8 @@
             align-items: center;
             gap: 2px;
             padding: 1px;
-            border: 1px solid var(--bd-hi);
-            border-radius: 7px;
+            border: 1px solid var(--bd);
+            border-radius: var(--radius-sm);
         }
 
         /* 中线子类行：缩进 + 蓝色细竖线 */
@@ -831,19 +833,26 @@
         }
 
         .cat2-ladder {
-            min-width: 30px;
-            text-align: right;
-            font-weight: 800;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 32px;
+            min-width: 34px;
+            padding: 0 6px;
+            text-align: center;
+            font-weight: 700;
             color: var(--accent2);
             font-size: 12px;
             font-family: ui-monospace, monospace;
-            padding: 1px 5px;
-            border: 1px solid var(--bd-hi);
-            border-radius: 6px;
+            border: 1px solid var(--bd);
+            border-radius: var(--radius-sm);
+            background: #0a1020;
         }
 
         .cat2-vote-display {
-            background: var(--card2);
+            padding: 0;
+            border: 0;
+            background: transparent;
         }
 
         .cat2-sub-item {
@@ -887,9 +896,9 @@
             font-weight: 800;
             font-size: 12px;
             padding: 1px 5px;
-            border-radius: 6px;
+            border-radius: var(--radius-sm);
             background: var(--card2);
-            border: 1px solid var(--bd-hi);
+            border: 1px solid var(--bd);
             color: var(--txt);
         }
 
@@ -899,15 +908,20 @@
         }
 
         .cat2-hold {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 32px;
             min-width: 40px;
-            text-align: right;
-            font-weight: 800;
+            padding: 0 6px;
+            text-align: center;
+            font-weight: 700;
             font-family: ui-monospace, monospace;
             color: var(--gold2);
-            font-size: 13px;
-            padding: 1px 5px;
-            border: 1px solid var(--bd-hi);
-            border-radius: 6px;
+            font-size: 12px;
+            border: 1px solid var(--bd);
+            border-radius: var(--radius-sm);
+            background: #0a1020;
         }
 
         input.inp.inp-pos {
