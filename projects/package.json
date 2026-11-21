@@ -1,0 +1,15 @@
+{
+  "name": "portfolio-manager",
+  "version": "3.0.1",
+  "description": "仓位管理器 - 移动优先的仓位管理工具（云端同步版）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "express": "^5.2.1"
+  }
+}

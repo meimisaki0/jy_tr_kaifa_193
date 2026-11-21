@@ -1,0 +1,14 @@
+[project]
+entrypoint = "index.html"
+requires = [ "nodejs-24" ]
+template = "native-static"
+version = "0.0.22"
+appliedPatches = [ ]
+
+[dev]
+build = [ "pnpm", "install" ]
+run = [ "node", "server.js" ]
+
+[deploy]
+build = [ "pnpm", "install" ]
+run = [ "node", "server.js" ]
