@@ -4133,6 +4133,8 @@
             }
             // 用户备注 
             if (obj.userMemo != null) st.userMemo = String(obj.userMemo);
+            // 短线 1中/2中 档位（本地与云端回填）
+            st.cat1Mode = normalizeCat1Mode(obj.cat1Mode);
             // 分类头输入
             st.catHeaderInputs = normalizeCatHeaderInputs(obj.catHeaderInputs);
             return st;
@@ -7083,4 +7085,4 @@
 
 
 </html>
-<!-- 2026年11月22日 5 -->
+<!-- 2026年11月22日 6 -->
