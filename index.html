@@ -886,19 +886,16 @@
 
         .btn.cat2-vote.on-long {
             background: rgba(34, 197, 94, .22);
-            border-color: var(--green);
             color: var(--green);
         }
 
         .btn.cat2-vote.on-short {
             background: rgba(239, 68, 68, .2);
-            border-color: var(--red);
             color: var(--red);
         }
 
         .btn.cat2-vote.on-neutral {
             background: rgba(245, 158, 11, .18);
-            border-color: var(--gold);
             color: var(--gold2);
         }
 
@@ -2383,13 +2380,8 @@
             border-radius: var(--ctrl-radius);
         }
 
-        /* 保留原有状态与交互差异 */
-        .cat-card .btn.cat2-vote.on-long { border-color: var(--green) !important; }
-        .cat-card .btn.cat2-vote.on-short { border-color: var(--red) !important; }
-        .cat-card .btn.cat2-vote.on-neutral { border-color: var(--gold) !important; }
-        .cat-card input.inp:focus,
-        .cat-card select.inp:focus { border-color: var(--accent) !important; }
-        .cat-card .sch-dd-btn:hover { border-color: var(--accent) !important; }
+        /* 状态与交互差异只用背景/文字/发光表现，不改边框颜色；
+           输入框聚焦沿用 input.inp:focus 的外发光，不再覆盖边框色 */
     </style>
     <link rel="stylesheet"
         href="https://fonts.bytedance.com/dfd/api/v1/css?family=DOUYINSANSBOLD-GB:500&amp;display=swap&amp;t=fd8d3e33-ea5c-40c1-a38b-bf6529186903">
@@ -7080,4 +7072,4 @@
 
 
 </html>
-<!-- 2026年11月22日 3 -->
+<!-- 2026年11月22日 4 -->
