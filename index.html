@@ -49,7 +49,7 @@
             --in-row-bd: rgba(34, 197, 94, 0.45);
             --radius: 12px;
             --radius-sm: 8px;
-            --ctrl-border: 2px solid #5d769f;
+            --ctrl-border: 1.5px solid #9ac0ff;
             --ctrl-radius: var(--radius-sm);
             --safe-b: env(safe-area-inset-bottom, 0px);
         }
@@ -661,7 +661,7 @@
             max-width: 100px;
             flex: 0 1 auto;
             font-size: 13px;
-            border: 2px solid #5d769f !important;
+            border: var(--ctrl-border) !important;
             /* 加 !important 强制生效 */
         }
 
@@ -915,7 +915,7 @@
             white-space: nowrap;
             border-radius: var(--radius-sm);
             background: var(--card2);
-            border: var(--ctrl-border);
+            border: 1px solid var(--bd);
             color: var(--txt);
         }
 
@@ -974,8 +974,8 @@
             font-weight: 700;
             color: var(--accent2);
             text-align: center;
-            border: var(--ctrl-border);
-            border-radius: var(--ctrl-radius);
+            border: 1px solid var(--bd);
+            border-radius: var(--radius-sm);
             background: #0a1020;
             cursor: default;
         }
@@ -2376,16 +2376,20 @@
             padding: 6px 12px;
         }
 
-        /* ===== 统一三大类可操作控件外边框（参照 select.inp.inp-sym） ===== */
-        .cat-card :is(input, select, button, textarea, .cat2-hold, .cat2-child-pos, .cat2-childcap, .cat2-result) {
-            border: var(--ctrl-border);
+        /* ===== 统一三大类“用户可操作”控件外边框（参照 select.inp.inp-sym：1.5px 实线 #9ac0ff） =====
+           仅覆盖可编辑 input / select / button，以及带边框的可点击按钮组；只读显示框与 span 不参与 */
+        .cat-card :is(input:not([readonly]):not([disabled]), select:not([disabled]), button:not(:disabled), .cat2-vote-grp:not(.cat2-vote-display)) {
+            border: var(--ctrl-border) !important;
             border-radius: var(--ctrl-radius);
         }
 
-        /* 保留原有 hover 差异 */
-        .cat-card .sch-dd-btn:hover {
-            border-color: var(--accent);
-        }
+        /* 保留原有状态与交互差异 */
+        .cat-card .btn.cat2-vote.on-long { border-color: var(--green) !important; }
+        .cat-card .btn.cat2-vote.on-short { border-color: var(--red) !important; }
+        .cat-card .btn.cat2-vote.on-neutral { border-color: var(--gold) !important; }
+        .cat-card input.inp:focus,
+        .cat-card select.inp:focus { border-color: var(--accent) !important; }
+        .cat-card .sch-dd-btn:hover { border-color: var(--accent) !important; }
     </style>
     <link rel="stylesheet"
         href="https://fonts.bytedance.com/dfd/api/v1/css?family=DOUYINSANSBOLD-GB:500&amp;display=swap&amp;t=fd8d3e33-ea5c-40c1-a38b-bf6529186903">
@@ -7076,4 +7080,4 @@
 
 
 </html>
-<!-- 2026年11月22日 2 -->
+<!-- 2026年11月22日 3 -->
