@@ -788,13 +788,24 @@
             margin: 0 2px;
         }
 
-        .cat2-vote-grp {
+        /* 投票区唯一外框：包含 4 个投票按钮 */
+        .cat2-vote-box {
             display: inline-flex;
             align-items: center;
             gap: 2px;
             padding: 1px;
             border: 1px solid var(--bd);
             border-radius: var(--radius-sm);
+        }
+
+        /* 内层仅包第 1、2 个按钮，不画边框，靠间距区分 */
+        .cat2-vote-grp {
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+            padding: 0;
+            border: 0;
+            border-radius: 0;
         }
 
         /* 中线子类行：缩进 + 蓝色细竖线 */
@@ -861,12 +872,6 @@
             background: #0a1020;
         }
 
-        .cat2-vote-display {
-            padding: 0;
-            border: 0;
-            background: transparent;
-        }
-
         .cat2-sub-item {
             display: inline-flex;
             align-items: center;
@@ -882,6 +887,11 @@
             padding: 0 6px;
             font-size: 12px;
             font-weight: 700;
+        }
+
+        /* 投票按钮只保留状态底色，自身不显示边框（透明边框保持尺寸不变） */
+        .cat2-vote-box .btn.cat2-vote {
+            border-color: transparent !important;
         }
 
         .btn.cat2-vote.on-long {
@@ -2375,7 +2385,7 @@
 
         /* ===== 统一三大类“用户可操作”控件外边框（参照 select.inp.inp-sym：1.5px 实线 #9ac0ff） =====
            仅覆盖可编辑 input / select / button，以及带边框的可点击按钮组；只读显示框与 span 不参与 */
-        .cat-card :is(input:not([readonly]):not([disabled]), select:not([disabled]), button:not(:disabled), .cat2-vote-grp:not(.cat2-vote-display)) {
+        .cat-card :is(input:not([readonly]):not([disabled]), select:not([disabled]), button:not(:disabled), .cat2-vote-box) {
             border: var(--ctrl-border) !important;
             border-radius: var(--ctrl-radius);
         }
@@ -5546,14 +5556,15 @@
             h += '<span class="cat2-group">';
             h += '<span class="cat2-grade-sym">' + esc(meta.grade) + '</span>';
             h += '<span class="cat2-qty">' + esc(meta.qty) + '</span>';
-            h += '<div class="cat2-vote-grp" title="第1票（两按钮合并）：多多=多，多空=中，空空=空">'
+            h += '<div class="cat2-vote-box" title="投票：第1位由前两个按钮合并">'
+                + '<div class="cat2-vote-grp" title="第1票（两按钮合并）：多多=多，多空=中，空空=空">'
                 + voteBtnHtml(node.id, 0, v[0], voteLabel(v[0]), voteCls(v[0]))
                 + voteBtnHtml(node.id, 1, v[1], voteLabel(v[1]), voteCls(v[1]))
-                + "</div>";
-            h += '<div class="cat2-vote-grp" title="第2票">' + voteBtnHtml(node.id, 2, v[2], voteLabel(v[2]), voteCls(v[2])) + "</div>";
-            h += '<div class="cat2-vote-grp cat2-vote-display" title="第3票">'
+                + "</div>"
+                + voteBtnHtml(node.id, 2, v[2], voteLabel(v[2]), voteCls(v[2]))
                 + voteBtnHtml(node.id, 3, v[3], voteLabel(v[3]), voteCls(v[3]))
-                + '<span class="cat2-result" title="' + esc(vs.title) + '">' + esc(vs.text) + "</span></div>";
+                + "</div>";
+            h += '<span class="cat2-result" title="' + esc(vs.title) + '">' + esc(vs.text) + "</span>";
             h += '<span class="cat2-ladder" title="大类仓位：由评级自动确定">' + cat2LadderPos(idx, node) + '</span>';
             h += '</span><span class="cat2-sep"></span>';
             h += '<select class="inp cat2-gear" data-cat2="gear" data-cat="2" data-id="' + esc(node.id) + '">';
@@ -7072,4 +7083,4 @@
 
 
 </html>
-<!-- 2026年11月22日 4 -->
+<!-- 2026年11月22日 5 -->
