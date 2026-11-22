@@ -49,6 +49,8 @@
             --in-row-bd: rgba(34, 197, 94, 0.45);
             --radius: 12px;
             --radius-sm: 8px;
+            --ctrl-border: 2px solid #5d769f;
+            --ctrl-radius: var(--radius-sm);
             --safe-b: env(safe-area-inset-bottom, 0px);
         }
 
@@ -507,8 +509,8 @@
             min-width: 39px;
             line-height: 1.2;
             height: 32px;
-            border-radius: var(--radius-sm);
-            border: 1px solid var(--bd);
+            border-radius: var(--ctrl-radius);
+            border: var(--ctrl-border);
             background: #0a1020;
             color: var(--txt);
             -webkit-appearance: none;
@@ -521,7 +523,7 @@
             min-width: 4ch;
             max-width: 6.5ch;
             box-sizing: border-box;
-            border: 2px solid #5d769f !important;
+            border: var(--ctrl-border) !important;
         }
 
         .cat-header .sum-inputs .sum-select {
@@ -543,8 +545,8 @@
             width: 52px;
             padding: 2px 4px;
             font-size: 12px;
-            border-radius: 4px;
-            border: 1px solid var(--bd);
+            border-radius: var(--ctrl-radius);
+            border: var(--ctrl-border);
             background: #0a1020;
             color: var(--gold2);
             font-weight: 700;
@@ -901,14 +903,19 @@
         }
 
         .cat2-result {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 32px;
             min-width: 34px;
             text-align: center;
             font-weight: 800;
             font-size: 12px;
             padding: 1px 5px;
+            white-space: nowrap;
             border-radius: var(--radius-sm);
             background: var(--card2);
-            border: 1px solid var(--bd);
+            border: var(--ctrl-border);
             color: var(--txt);
         }
 
@@ -967,8 +974,8 @@
             font-weight: 700;
             color: var(--accent2);
             text-align: center;
-            border: 1px solid var(--bd);
-            border-radius: var(--radius-sm);
+            border: var(--ctrl-border);
+            border-radius: var(--ctrl-radius);
             background: #0a1020;
             cursor: default;
         }
@@ -2368,6 +2375,17 @@
             font-size: 12px;
             padding: 6px 12px;
         }
+
+        /* ===== 统一三大类可操作控件外边框（参照 select.inp.inp-sym） ===== */
+        .cat-card :is(input, select, button, textarea, .cat2-hold, .cat2-child-pos, .cat2-childcap, .cat2-result) {
+            border: var(--ctrl-border);
+            border-radius: var(--ctrl-radius);
+        }
+
+        /* 保留原有 hover 差异 */
+        .cat-card .sch-dd-btn:hover {
+            border-color: var(--accent);
+        }
     </style>
     <link rel="stylesheet"
         href="https://fonts.bytedance.com/dfd/api/v1/css?family=DOUYINSANSBOLD-GB:500&amp;display=swap&amp;t=fd8d3e33-ea5c-40c1-a38b-bf6529186903">
@@ -2449,7 +2467,7 @@
                 style="padding:2px 6px;border:none;background:transparent;color:#9ca3af;font-size:14px;cursor:pointer;">×</button>
         </div>
         <!-- 短线（置顶模块1） -->
-        <div class="card" data-cursor-element-id="cursor-el-8">
+        <div class="card cat-card" data-cursor-element-id="cursor-el-8">
             <div class="cat-header" data-cursor-element-id="cursor-el-9">
                 <span class="dot dot-short" data-cursor-element-id="cursor-el-10"></span>
                 <span class="cat-name" data-cursor-element-id="cursor-el-11">短线</span>
@@ -2739,7 +2757,7 @@
         </div>
 
         <!-- 中线（置顶模块2） -->
-        <div class="card" data-cursor-element-id="cursor-el-140">
+        <div class="card cat-card" data-cursor-element-id="cursor-el-140">
             <div class="cat-header" data-cursor-element-id="cursor-el-141">
                 <span class="dot dot-mid" data-cursor-element-id="cursor-el-142"></span>
                 <span class="cat-name" data-cursor-element-id="cursor-el-143">中线</span>
@@ -3091,7 +3109,7 @@
         </div>
 
         <!-- 长线（置顶模块3） -->
-        <div class="card" data-cursor-element-id="cursor-el-272">
+        <div class="card cat-card" data-cursor-element-id="cursor-el-272">
             <div class="cat-header" data-cursor-element-id="cursor-el-273">
                 <span class="dot dot-long" data-cursor-element-id="cursor-el-274"></span>
                 <span class="cat-name" data-cursor-element-id="cursor-el-275">长线</span>
@@ -7058,4 +7076,4 @@
 
 
 </html>
-<!-- 2026年11月22日 1 -->
+<!-- 2026年11月22日 2 -->
