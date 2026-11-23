@@ -101,7 +101,7 @@ node server.js
 
 ### 部署
 
-- 目标站点：<https://37lgm74jo9fy2ekatws.traesite.cn/>（Site ID `37lgm74jo9fy2ekatws`，名称 `jy_tr_shenchan_191`）。
+- 目标站点：<https://37lgm74jo9fy2ekatws.traesite.cn/>（Site ID `37lgm74jo9fy2ekatws`，名称 `jy_tr_shengchan_191`）。
 - 类型：FunctionWeb（Node 20）；构建安装生产依赖，将 `server.js`、`index.html`、`manifest.json`、`sw.js`、`icons/` 与 `node_modules` 放入 `dist/`；启动 `node server.js`，端口 8000。
 - 运行时环境变量沿用站点现有 Supabase 配置。
 - 代码发布后需单独部署；部署完成应校验线上 `index.html` 哈希与部署源一致，并检查 `/api/version`。
