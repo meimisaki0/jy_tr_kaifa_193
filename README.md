@@ -1,0 +1,190 @@
+# 仓位管理器（Portfolio Manager）
+
+移动优先的短线 / 中线 / 长线仓位管理工具：按评级与档位计算仓位、校验各类上限、自动折算金额，并通过本地存储 + Supabase 云端共享实现多设备同步，支持 PWA 安装。
+
+- 线上地址：<https://37ktaazwgfdv6yv4807.traesite.cn/>
+- 运行形态：单页应用（`index.html` 单文件）+ Node.js FunctionWeb（`server.js` 提供静态托管与云端 API）
+- 技术栈：原生 HTML / CSS / JavaScript（无前端构建）、Express 5、Supabase PostgREST、Service Worker
+
+> `AGENTS.md` 是早期说明，其中“按 device_id 分设备存储”的模型已被当前的**共享单行数据**模式取代；以本 README 和代码为准。
+
+## 项目结构
+
+```
+index.html        # 完整前端应用：结构 + 内联样式 + 业务逻辑 + 云端同步 + 登录门禁
+server.js         # Express 服务：静态资源托管 + Supabase REST API（共享数据行）
+sw.js             # Service Worker：network-first + 离线缓存
+manifest.json     # PWA 清单（图标、主题色、standalone）
+icons/            # PWA 图标（icon-192.png / icon-512.png）
+package.json      # 依赖与启动脚本（express）
+package-lock.json # 依赖锁定
+AGENTS.md         # 早期项目说明（部分内容已过时）
+server/、src/     # 早期 TypeScript / Drizzle 辅助代码，当前运行时不依赖
+.coze、test.txt    # 平台/调试遗留文件
+```
+
+### `index.html`（单文件前端）
+
+约 7000 行，按以下顺序组织，修改时保持单文件结构：
+
+1. `<head>`：meta / viewport / PWA 引用 / 2 个 `<style>` 块（主样式与登录门禁样式）。
+2. `<body>`：登录门禁、顶部汇总面板、三个分类卡片（短线 / 中线 / 长线）、附加记录、计算器、导入导出等。
+3. 4 段内联 `<script>`（无构建、共享同一全局作用域），大致职责：
+   - 登录门禁：口令校验、admin / guest 角色、失败锁定；
+   - 状态模型：`defaultState()`、`parseStateV5()`、`loadState()`、`saveState()`；
+   - `CloudSync` 模块：云端拉取、2 秒防抖上传、离开页面 flush；
+   - 业务计算与渲染：短线档位、中线三票制、金额/汇总/饼图、事件委托、PWA 安装引导。
+4. 页面末尾保留版本注释：`<!-- YYYY年M月D日 N -->`（当前为 `<!-- 2026年11月22日 6 -->`）。
+
+页面还引用了少量外链脚本（Coze 控制台桥接、`marked`），不影响核心功能。
+
+### `server.js`（Node FunctionWeb）
+
+- `express.static(__dirname)` 托管 `index.html`、`sw.js`、`manifest.json`、`icons/`。
+- 使用 Supabase PostgREST（原生 `fetch`，无 `supabase-js` 依赖）读写 `portfolio_snapshots` 表。
+- 共享模式：固定 `data_key='shared'`，所有设备读写同一行。
+- 主要路由：
+  - `GET /api/version`：版本、`cloud_sync`、`sync_mode: "shared"`；
+  - `GET/POST /api/portfolio`：读取 / upsert 共享数据；
+  - `GET/POST /sb-api/functions/v1/portfolio-api`：同一处理逻辑的兼容路径（前端 `API_BASE` 使用）；
+  - `GET /api/portfolio/meta`：仅返回 `updated_at`；
+  - `DELETE /api/portfolio`：清空共享行；
+  - `GET /api/portfolio/:device_id`、`POST /api/portfolio/:device_id`：兼容旧路径，实际仍读写共享行；
+  - 其余 GET 回退到 `index.html`（SPA 路由）。
+- 监听 `DEPLOY_RUN_PORT`（本地默认 5000，线上配置为 8000），绑定 `0.0.0.0`。
+
+### `sw.js` / `manifest.json`
+
+- Service Worker 已实现：HTML 与 API 走 network-first（保证版本与数据最新），其他静态资源 stale-while-revalidate；`/api/`、`/sb-api/` 不缓存。
+- **注意**：`index.html` 中的 `serviceWorker.register` 目前被注释禁用（避免 MIME 报错），因此离线缓存实际未启用；`sw.js` 仍随站点发布。
+- 缓存名 `pos-mgr-vNN`，**每次发布需递增**，activate 时清理旧缓存。
+- `manifest.json` 提供 standalone 安装、竖屏、深色主题与 192/512 图标。
+
+## 使用方法
+
+### 本地启动
+
+```powershell
+npm install
+node server.js
+# 打开 http://localhost:5000
+```
+
+仅预览界面也可直接打开 `index.html`，但云端同步、`/api/*` 接口需要 `server.js`。
+
+### 环境变量
+
+| 变量 | 说明 |
+| --- | --- |
+| `COZE_SUPABASE_URL` | Supabase 项目 URL |
+| `COZE_SUPABASE_ANON_KEY` | Supabase 匿名密钥 |
+| `COZE_SUPABASE_SERVICE_ROLE_KEY` | 服务端密钥，存在时优先使用 |
+| `DEPLOY_RUN_PORT` | 服务监听端口；本地默认 5000，线上为 8000 |
+
+`server.js` 启动时会依次尝试：已有环境变量 → `dotenv` → `coze_workload_identity` 读取项目环境变量。缺少 Supabase 变量时应用仍可运行，但云端同步关闭（`/api/version` 中 `cloud_sync=false`）。
+
+### 登录与权限
+
+- 首次访问需通过登录门禁；口令以哈希方式校验，不存明文。
+- `admin`：可编辑并同步；`guest`：只读模式，所有输入与点击被拦截（`window.__APP_READONLY`）。
+- 连续失败 5 次锁定 15 分钟（状态存 `localStorage`）。
+
+### 数据存储与云同步
+
+- 本地：`localStorage` 键 `trading_tracker_v5`（兼容读取 v4 / v3 / v1），保存完整 state JSON。
+- 写入：任何前端改动 → `saveState()` 立即写本地，并调用 `CloudSync.debouncedUpload()`；上传防抖 **2 秒**。
+- 离开页面：`pagehide` / `visibilitychange(hidden)` 时 `CloudSync.flush()`，优先 `sendBeacon`、回退 `keepalive fetch`，避免最后一次编辑丢失。
+- 初始化：先加载本地 → `CloudSync.init()` 拉取云端；云端有数据时覆盖本地并重新渲染。
+- 页面恢复可见：若距上次本地改动超过 3 秒，自动拉取云端最新数据；3 秒内先不拉取，避免旧数据覆盖尚未上传的编辑。
+- 云端不可用：保留本地保存，状态栏显示离线提示；仍保留“手动同步”按钮用于强制上传/拉取。
+- 共享模式：所有设备读写同一行数据，不是按设备分别存储。
+
+### 部署
+
+- 目标站点：<https://37ktaazwgfdv6yv4807.traesite.cn/>（Site ID `37ktaazwgfdv6yv4807`）。
+- 类型：FunctionWeb（Node 20）；构建安装生产依赖，将 `server.js`、`index.html`、`manifest.json`、`sw.js`、`icons/` 与 `node_modules` 放入 `dist/`；启动 `node server.js`，端口 8000。
+- 运行时环境变量沿用站点现有 Supabase 配置。
+- 代码发布后需单独部署；部署完成应校验线上 `index.html` 哈希与部署源一致，并检查 `/api/version`。
+
+## 数据与业务规则
+
+### 通用
+
+- state 版本 `5`；默认分类上限：短线 10%、中线 40%、长线 100%。
+- 默认总可用金额 100000，默认仓位步长 1。
+- 金额 = 总可用金额 × 仓位% / 100（`calcAmtTree`），保留 2 位小数。
+- 仓位校验：单行仓位不超过该行 `posLimit`（若填写）；分类仓位合计不超过分类上限；中线子类受父类仓位约束。
+
+### 短线
+
+- 固定 4 行，每行标的自固定分组中下拉选择：
+  - `sox / 225 / kos / nbi`
+  - `人 / 机 / 半`
+  - `wti / xop / zzo`
+  - `ag / au / ssh`
+- 卡片顶部统一切换 **1中 / 2中** 档位（`state.cat1Mode`），影响每行“上限”和“仓位”下拉的档位：
+  - 1中：`0 / 0.625 / 1.25 / 1.875 / 2.5`
+  - 2中：`0 / 1.25 / 2.5 / 3.75 / 5`
+- 短线不参与自动评级，上限与仓位均由用户从档位中选择；切换档位时旧值若不在新档位内，会吸附到最接近档位（等距取较小值）。
+- 短线不支持添加子类。
+
+### 中线（三票制评级）
+
+固定 4 行，每行有评级阶梯（强空 → 强多）：
+
+| 行 | 评级阶梯（qk / k / n / d / qd） |
+| --- | --- |
+| n | 8 / 14 / 20 / 26 / 32 |
+| k | 4 / 7 / 10 / 13 / 16 |
+| o | 2 / 3.5 / 5 / 6.5 / 8 |
+| a | 2 / 3.5 / 5 / 6.5 / 8 |
+
+**投票规则（共 3 票）**
+
+- 第 1 票由前两个按钮合并：多+多=多、多+空=中、空+空=空。
+- 第 2、3 票各按单个按钮计（多 / 空 / 中）。
+- 多票与空票互相抵消，中票不参与抵消；按净票定级：
+  - 净 +3 → `qd` 强多
+  - 净 +2 → `d` 多
+  - 净 +1、0、−1 → `n` 中
+  - 净 −2 → `k` 空
+  - 净 −3 → `qk` 强空
+- 兼容旧 3 槽投票数据（第 1 槽视为合并票展开）。
+
+**仓位计算**
+
+- 大类仓位（评级阶梯值）= 上表按当前评级取值，显示在 `span.cat2-ladder`。
+- 挡位系数：上上满 = 1、下上半 = 0.5、上下半 = 0.5、下下空 = 0。
+- 大类持仓 = 大类仓位 × 挡位系数，显示在 `span.cat2-hold`。
+- 子类“大类占比”为 0%–100%、10% 一档。
+- 子类持仓 = 大类持仓 × 占比；同一大类下子类仓位合计回写为大类仓位。
+- **子类上限 = 大类仓位（评级阶梯值）× 大类占比**，自动计算、只读显示，且与校验、存储使用同一个 `child.posLimit` 值。
+
+**中线投票区 DOM 约定**
+
+- `.cat2-vote-box`：唯一带外边框的投票容器，包含全部 4 个按钮。
+- `.cat2-vote-grp`：只包第 1、2 个按钮（合并票），自身无边框。
+- `.cat2-result`：评级结果，位于 `.cat2-vote-box` 之外，与容器同级。
+- 投票按钮自身使用透明边框（保留尺寸），状态仅用背景色 / 文字色区分。
+
+### 长线
+
+- 自由行结构，每行 3 个仓位槽位，可添加/删除行与子类。
+- 仓位由上/下限输入框或加减小按钮维护，按分类上限与行上限校验。
+- 无自动评级与阶梯，默认分类上限 100%。
+
+## AI 修改代码注意事项
+
+1. **单文件约束**：前端逻辑、样式、模板都在 `index.html`；优先在原处修改，不要拆分构建。
+2. **内联脚本分段**：4 段内联脚本共享全局作用域；改动后必须做语法自检（如抽取脚本用 `node --check` 或 `new Function` 编译），并检查 `<style>` 花括号配平。
+3. **样式约定**：
+   - 统一边框变量 `--ctrl-border: 1.5px solid #9ac0ff`，必要时配合 `!important` 覆盖旧规则。
+   - 只有“可操作控件”（可编辑 input、select、button、带边框的按钮组 `.cat2-vote-box`）显示外边框；纯展示的 span（如 `.cat2-hold`、`.cat2-result`、`.cat2-child-pos`）及只读显示框不加统一边框。
+   - 选中 / hover / 错误等状态用背景色、文字色、外发光表现，不要改边框颜色本身；保持移动端紧凑尺寸与换行。
+4. **状态序列化必须成对**：`saveState()` 直接 `JSON.stringify(state)`；但加载、云端拉取、导入都经过 `parseStateV5()`。新增 state 字段必须同时在 `defaultState()` 和 `parseStateV5()` 中处理，否则刷新后会回弹（`cat1Mode` 曾因漏回填导致 2中 刷新变回 1中）。
+5. **界面值与业务值同源**：自动计算的展示值（如子类上限）要写回实际参与校验/存储的字段，并在重绘前先重算（`recalcCat2()`），避免显示与计算分叉。
+6. **DOM 契约**：中线投票区保持“唯一外框 + 内层无边框 + 结果外置”，按钮的 `data-act / data-cat / data-id / data-vidx / data-val` 不可改，否则点击委托与统计会失效。
+7. **版本注释**：每次改 `index.html` 更新末尾 `<!-- YYYY年M月D日 N -->`；同日递增（1、2、3…），跨天重新从 1 开始。
+8. **缓存版本**：`sw.js` 的 `CACHE_NAME` 同步递增（当前 `pos-mgr-v18`），否则用户可能继续用旧缓存。
+9. **提交与部署**：改动完成提交并推送 `origin/main`；随后部署到目标站点，校验线上 `index.html` SHA256 与部署源一致、`/api/version` 正常，再向用户报告实际结果，不伪造部署状态。
+10. **只读契约**：不要绕过 `window.__APP_READONLY` 的 guest 只读限制，也不要在日志或文档中输出登录口令/密钥。
