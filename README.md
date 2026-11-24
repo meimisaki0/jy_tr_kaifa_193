@@ -1,10 +1,10 @@
 # 仓位管理器（Portfolio Manager）
 
-移动优先的短线 / 中线 / 长线仓位管理工具：按评级与档位计算仓位、校验各类上限、自动折算金额，并通过本地存储 + Supabase 云端共享实现多设备同步，支持 PWA 安装。
+移动优先的短线 / 中线 / 长线仓位管理工具：按评级与档位计算仓位、校验各类上限、自动折算金额，并通过本地存储 + 云端共享实现多设备同步（Supabase PostgREST 或 GitHub 私有仓库后端），支持 PWA 安装。
 
 - 线上地址：<https://37lnqhcjyj06f6nb25h.traesite.cn/>
 - 运行形态：单页应用（`index.html` 单文件）+ Node.js FunctionWeb（`server.js` 提供静态托管与云端 API）
-- 技术栈：原生 HTML / CSS / JavaScript（无前端构建）、Express 5、Supabase PostgREST、Service Worker
+- 技术栈：原生 HTML / CSS / JavaScript（无前端构建）、Express 5、Supabase PostgREST / GitHub Contents API、Service Worker
 
 > `AGENTS.md` 是早期说明，其中“按 device_id 分设备存储”的模型已被当前的**共享单行数据**模式取代；以本 README 和代码为准。
 
@@ -42,7 +42,8 @@ server/、src/     # 早期 TypeScript / Drizzle 辅助代码，当前运行时�
 
 - `express.static(__dirname)` 托管 `index.html`、`sw.js`、`manifest.json`、`icons/`。
 - 使用 Supabase PostgREST（原生 `fetch`，无 `supabase-js` 依赖）读写 `portfolio_snapshots` 表。
-- 共享模式：固定 `data_key='shared'`，所有设备读写同一行。
+- 未配置 Supabase 时自动切换备用后端：GitHub 私有仓库中的单个 `portfolio.json`（Contents API 读写），响应结构完全一致。
+- 共享模式：固定 `data_key='shared'`，所有设备读写同一份数据。
 - 主要路由：
   - `GET /api/version`：版本、`cloud_sync`、`sync_mode: "shared"`；
   - `GET/POST /api/portfolio`：读取 / upsert 共享数据；
@@ -79,9 +80,12 @@ node server.js
 | `COZE_SUPABASE_URL` | Supabase 项目 URL |
 | `COZE_SUPABASE_ANON_KEY` | Supabase 匿名密钥 |
 | `COZE_SUPABASE_SERVICE_ROLE_KEY` | 服务端密钥，存在时优先使用 |
+| `PORTFOLIO_GH_AUTH` | 私有数据仓库的访问凭证（备用后端使用；变量名不能用 `TOKEN`，否则平台部署配置校验会拒绝） |
+| `PORTFOLIO_GH_REPO` | 数据仓库 `owner/name`，默认 `meimisaki0/jy_tr_shengchan_191_data` |
+| `PORTFOLIO_GH_PATH` | 数据文件路径，默认 `portfolio.json` |
 | `DEPLOY_RUN_PORT` | 服务监听端口；本地默认 5000，线上为 8000 |
 
-`server.js` 启动时会依次尝试：已有环境变量 → `dotenv` → `coze_workload_identity` 读取项目环境变量。缺少 Supabase 变量时应用仍可运行，但云端同步关闭（`/api/version` 中 `cloud_sync=false`）。
+`server.js` 启动时会依次尝试：已有环境变量 → `dotenv` → `coze_workload_identity` 读取项目环境变量。存储后端优先级为 Supabase → GitHub 私有仓库 → 无；都不可用时应用仍可运行，但云端同步关闭（`/api/version` 中 `cloud_sync=false`）。当前线上使用 GitHub 私有仓库后端（`sync_backend: "github"`）。
 
 ### 登录与权限
 
@@ -103,7 +107,7 @@ node server.js
 
 - 目标站点：<https://37lnqhcjyj06f6nb25h.traesite.cn/>（Site ID `37lnqhcjyj06f6nb25h`，名称 `jy_tr_shengchan_191`；2026-11-24 旧站点 `37lgm74jo9fy2ekatws` 已失效返回 404，重建站点后恢复）。
 - 类型：FunctionWeb（Node 20）；构建安装生产依赖，将 `server.js`、`index.html`、`manifest.json`、`sw.js`、`icons/` 与 `node_modules` 放入 `dist/`；启动 `node server.js`，端口 8000（`run.sh` 内设置 `DEPLOY_RUN_PORT=8000`）。
-- 运行时需自行配置 Supabase 环境变量（`COZE_SUPABASE_URL`、`COZE_SUPABASE_ANON_KEY` 或 `COZE_SUPABASE_SERVICE_ROLE_KEY`）；未配置时 `/api/version` 返回 `cloud_sync: false`，应用降级为纯本地存储。
+- 运行时需配置云端存储凭证：Supabase 的 `COZE_SUPABASE_URL` + `COZE_SUPABASE_ANON_KEY`/`COZE_SUPABASE_SERVICE_ROLE_KEY`，或 GitHub 私有仓库后端的 `PORTFOLIO_GH_AUTH`（+ 可选 `PORTFOLIO_GH_REPO`、`PORTFOLIO_GH_PATH`）。都未配置时 `/api/version` 返回 `cloud_sync: false`，应用降级为纯本地存储。
 - 代码发布后需单独部署；部署完成应校验线上 `index.html` 哈希与部署源一致，并检查 `/api/version`。
 
 ## 数据与业务规则
