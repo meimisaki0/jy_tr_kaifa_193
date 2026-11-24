@@ -2,7 +2,7 @@
 
 移动优先的短线 / 中线 / 长线仓位管理工具：按评级与档位计算仓位、校验各类上限、自动折算金额，并通过本地存储 + Supabase 云端共享实现多设备同步，支持 PWA 安装。
 
-- 线上地址：<https://37lgm74jo9fy2ekatws.traesite.cn/>
+- 线上地址：<https://37lnqhcjyj06f6nb25h.traesite.cn/>
 - 运行形态：单页应用（`index.html` 单文件）+ Node.js FunctionWeb（`server.js` 提供静态托管与云端 API）
 - 技术栈：原生 HTML / CSS / JavaScript（无前端构建）、Express 5、Supabase PostgREST、Service Worker
 
@@ -101,9 +101,9 @@ node server.js
 
 ### 部署
 
-- 目标站点：<https://37lgm74jo9fy2ekatws.traesite.cn/>（Site ID `37lgm74jo9fy2ekatws`，名称 `jy_tr_shengchan_191`）。
-- 类型：FunctionWeb（Node 20）；构建安装生产依赖，将 `server.js`、`index.html`、`manifest.json`、`sw.js`、`icons/` 与 `node_modules` 放入 `dist/`；启动 `node server.js`，端口 8000。
-- 运行时环境变量沿用站点现有 Supabase 配置。
+- 目标站点：<https://37lnqhcjyj06f6nb25h.traesite.cn/>（Site ID `37lnqhcjyj06f6nb25h`，名称 `jy_tr_shengchan_191`；2026-11-24 旧站点 `37lgm74jo9fy2ekatws` 已失效返回 404，重建站点后恢复）。
+- 类型：FunctionWeb（Node 20）；构建安装生产依赖，将 `server.js`、`index.html`、`manifest.json`、`sw.js`、`icons/` 与 `node_modules` 放入 `dist/`；启动 `node server.js`，端口 8000（`run.sh` 内设置 `DEPLOY_RUN_PORT=8000`）。
+- 运行时需自行配置 Supabase 环境变量（`COZE_SUPABASE_URL`、`COZE_SUPABASE_ANON_KEY` 或 `COZE_SUPABASE_SERVICE_ROLE_KEY`）；未配置时 `/api/version` 返回 `cloud_sync: false`，应用降级为纯本地存储。
 - 代码发布后需单独部署；部署完成应校验线上 `index.html` 哈希与部署源一致，并检查 `/api/version`。
 
 ## 数据与业务规则
