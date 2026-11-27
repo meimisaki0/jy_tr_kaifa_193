@@ -4183,6 +4183,24 @@
             }
             return String(best);
         }
+        /* 短线第二列仓位可选值：第一列有上限时只允许「上限本身」或「上限的一半」；未设上限时返回 null（回退到档位） */
+        function cat1PosOptions(limit) {
+            const raw = String(limit == null ? "" : limit).trim();
+            const lim = toNum(raw);
+            if (raw === "" || !Number.isFinite(lim) || lim < 0) return null;
+            if (lim === 0) return [0];
+            const full = Math.round(lim * 10000) / 10000;
+            const half = Math.round(lim * 5000) / 10000;
+            return Math.abs(half - full) > 1e-9 ? [full, half] : [full];
+        }
+        /* 第一列（上限）变化后，把第二列（仓位）吸附到「上限 / 上限的一半」内 */
+        function syncCat1PosToLimit(node) {
+            const opts = cat1PosOptions(node.posLimit);
+            if (!opts) return;
+            const slot = getSlot(node, 0);
+            const cur = String(slot.pos == null ? "" : slot.pos).trim();
+            slot.pos = cur === "" ? String(opts[0]) : cat1SnapToOptions(cur, opts);
+        }
         /* 评级阶梯：强空/空/中/多/强多 */
         const CAT2_RATING_KEYS = ["qk", "k", "n", "d", "qd"];
         const CAT2_RATING_LABELS = { qk: "强空", k: "空", n: "中", d: "多", qd: "强多" };
@@ -5518,29 +5536,32 @@
             return h;
         }
 
-        /* 短线档位下拉：0 起按 1中/2中 两套档位，旧值不在档位内时额外保留 */
-        function cat1NumSelectHtml(kind, value, cls, title) {
-            const opts = cat1Options(cat1Mode());
+        /* 短线档位下拉：0 起按 1中/2中 两套档位，旧值不在档位内时额外保留；optsOverride 为严格可选值列表 */
+        function cat1NumSelectHtml(kind, value, cls, title, optsOverride) {
+            const strict = Array.isArray(optsOverride);
+            const opts = strict ? optsOverride.slice() : cat1Options(cat1Mode());
             const cur = String(value == null ? "" : value).trim();
             const curNum = toNum(cur);
             const list = opts.map(String);
-            if (cur !== "" && Number.isFinite(curNum) && !opts.some(o => Math.abs(o - curNum) < 1e-9)) list.push(cur);
+            if (!strict && cur !== "" && Number.isFinite(curNum) && !opts.some(o => Math.abs(o - curNum) < 1e-9)) list.push(cur);
             let h = '<select class="inp ' + cls + '" data-cat1="' + kind + '" data-cat="1"'
                 + (kind === "pos" ? ' data-slot="0"' : "") + ' title="' + title + '">';
-            if (cur === "") h += '<option value="" selected>0</option>';
+            if (cur === "" && !strict) h += '<option value="" selected>0</option>';
             for (const v of list) {
                 h += '<option value="' + esc(v) + '"' + (v === cur ? " selected" : "") + ">" + esc(v) + "</option>";
             }
             return h + "</select>";
         }
 
-        /* 短线：标的(下拉) + 上限(档位下拉) + 仓位(档位下拉) + ⋯；1中/2中 由卡片顶部统一切换 */
+        /* 短线：标的(下拉) + 上限(档位下拉) + 仓位(下拉，仅上限/上限的一半) + ⋯；1中/2中 由卡片顶部统一切换 */
         function rowCat1Html(node, idx) {
+            // 先按第一列上限校正第二列仓位，保证显示、存储与汇总一致
+            syncCat1PosToLimit(node);
             const slot = getSlot(node, 0);
             let h = '<div class="row-one cat1-row">';
             h += symbolSelectHtml("1", node, idx, "inp inp-sym");
             h += cat1NumSelectHtml("limit", node.posLimit, "cat1-num-sel", "上限%，可选或滚轮调整");
-            h += cat1NumSelectHtml("pos", slot.pos, "cat1-num-sel cat1-pos-sel", "仓位%，可选或滚轮调整");
+            h += cat1NumSelectHtml("pos", slot.pos, "cat1-num-sel cat1-pos-sel", "仓位%，只能选择上限本身或上限的一半", cat1PosOptions(node.posLimit));
             h += moreHtml("1", node, {});
             return h + "</div>";
         }
@@ -5751,8 +5772,8 @@
                         const opts = cat1Options(state.cat1Mode);
                         for (const n of state.tree["1"]) {
                             n.posLimit = cat1SnapToOptions(n.posLimit, opts);
-                            const sl = getSlot(n, 0);
-                            sl.pos = cat1SnapToOptions(sl.pos, opts);
+                            // 上限吸附到新档位后，第二列仓位重新按「上限/上限的一半」校正
+                            syncCat1PosToLimit(n);
                         }
                         syncLimitsFromDom(); debouncedSave();
                         renderTreeCat("1"); refreshPosSummariesOnly();
@@ -5842,7 +5863,10 @@
                         const nv = String(el.value);
                         if (kind === "limit") {
                             f.node.posLimit = nv;
+                            // 第二列仓位随第一列同步：只允许等于上限或上限的一半
+                            syncCat1PosToLimit(f.node);
                             syncLimitsFromDom(); debouncedSave();
+                            renderTreeCat("1"); refreshPosSummariesOnly();
                             return;
                         }
                         if (nv !== "" && !posChangeAllowed("1", id, 0, nv)) {
@@ -7085,4 +7109,4 @@
 
 
 </html>
-<!-- 2026年11月22日 6 -->
+<!-- 2026年11月27日 1 -->
