@@ -3414,8 +3414,7 @@
             <div id="mount-ex" data-cursor-element-id="cursor-el-409">
                 <table class="data" data-cursor-element-id="cursor-el-410"></table>
             </div>
-            <!-- <button type="button" class="btn btn-primary btn-sm btn-add" id="btnExAdd"
-                data-cursor-element-id="cursor-el-411">+ 添加一行</button> -->
+            <button type="button" class="btn btn-primary btn-sm btn-add" id="btnExAdd">+ 添加一行</button>
         </div>
 
         <!-- 数据 -->
@@ -6474,11 +6473,17 @@
             });
             ["lim-1", "lim-2", "lim-3"].forEach(id => bindCatLimitInput(document.getElementById(id)));
 
-            // document.getElementById("btnExAdd").addEventListener("click", () => {
-            //     syncLimitsFromDom();
-            //     state.excluded.push({ id: makeId(), symbol: "", amount: "", text: "", schedule: defaultSchedule({}) });
-            //     debouncedSave(); renderAll();
-            // });
+            document.getElementById("btnExAdd").addEventListener("click", () => {
+                syncLimitsFromDom();
+                const row = { id: makeId(), symbol: "", amount: "", text: "", schedule: defaultSchedule({}) };
+                state.excluded.push(row);
+                debouncedSave(); renderAll();
+                // 新增后聚焦该行标的输入框，方便移动端直接输入
+                const trs = document.querySelectorAll("#mount-ex tr[data-exid]");
+                const last = trs[trs.length - 1];
+                const inp = last && last.querySelector('[data-f="symbol"]');
+                if (inp) { inp.scrollIntoView({ block: "nearest" }); inp.focus({ preventScroll: true }); }
+            });
 
             document.getElementById("btnExport").addEventListener("click", exportFile);
 
@@ -7109,4 +7114,4 @@
 
 
 </html>
-<!-- 2026年11月27日 1 -->
+<!-- 2026年11月28日 1 -->
