@@ -8,14 +8,14 @@
 - **存储**: localStorage 本地缓存 + Supabase 云端数据库（双写）
 - **后端**: Node.js + Express（静态资源托管 + API 路由）
 - **数据库**: Supabase PostgreSQL（portfolio_snapshots 表）
-- **PWA**: manifest.json + Service Worker
+- **PWA**: manifest.webmanifest + Service Worker
 
 ## 文件结构
 ```
 index.html       # 完整应用（结构+样式+逻辑+CloudSync模块，单文件）
 server.js        # Express 后端（静态托管 + Supabase API）
 package.json     # Node.js 依赖（express, @supabase/supabase-js）
-manifest.json    # PWA 清单（安装到桌面/APK）
+manifest.webmanifest  # PWA 清单（安装到桌面/APK）
 sw.js            # Service Worker（离线缓存）
 AGENTS.md        # 项目说明
 server/          # 后端 Supabase 客户端（TypeScript，构建后使用）

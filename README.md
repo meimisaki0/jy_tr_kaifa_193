@@ -14,7 +14,7 @@
 index.html        # 完整前端应用：结构 + 内联样式 + 业务逻辑 + 云端同步 + 登录门禁
 server.js         # Express 服务：静态资源托管 + Supabase REST API（共享数据行）
 sw.js             # Service Worker：network-first + 离线缓存
-manifest.json     # PWA 清单（图标、主题色、standalone）
+manifest.webmanifest  # PWA 清单（图标、主题色、standalone）
 icons/            # PWA 图标（icon-192.png / icon-512.png）
 package.json      # 依赖与启动脚本（express）
 package-lock.json # 依赖锁定
@@ -40,7 +40,7 @@ server/、src/     # 早期 TypeScript / Drizzle 辅助代码，当前运行时�
 
 ### `server.js`（Node FunctionWeb）
 
-- `express.static(__dirname)` 托管 `index.html`、`sw.js`、`manifest.json`、`icons/`。
+- `express.static(__dirname)` 托管 `index.html`、`sw.js`、`manifest.webmanifest`、`icons/`。
 - 使用 Supabase PostgREST（原生 `fetch`，无 `supabase-js` 依赖）读写 `portfolio_snapshots` 表。
 - 未配置 Supabase 时自动切换备用后端：GitHub 私有仓库中的单个 `portfolio.json`（Contents API 读写），响应结构完全一致。
 - 共享模式：固定 `data_key='shared'`，所有设备读写同一份数据。
@@ -54,12 +54,12 @@ server/、src/     # 早期 TypeScript / Drizzle 辅助代码，当前运行时�
   - 其余 GET 回退到 `index.html`（SPA 路由）。
 - 监听 `DEPLOY_RUN_PORT`（本地默认 5000，线上配置为 8000），绑定 `0.0.0.0`。
 
-### `sw.js` / `manifest.json`
+### `sw.js` / `manifest.webmanifest`
 
 - Service Worker 已实现：HTML 与 API 走 network-first（保证版本与数据最新），其他静态资源 stale-while-revalidate；`/api/`、`/sb-api/` 不缓存。
 - **注意**：`index.html` 中的 `serviceWorker.register` 目前被注释禁用（避免 MIME 报错），因此离线缓存实际未启用；`sw.js` 仍随站点发布。
 - 缓存名 `pos-mgr-vNN`，**每次发布需递增**，activate 时清理旧缓存。
-- `manifest.json` 提供 standalone 安装、竖屏、深色主题与 192/512 图标。
+- `manifest.webmanifest` 提供 standalone 安装、竖屏、深色主题与 192/512 图标。
 
 ## 使用方法
 
@@ -106,7 +106,7 @@ node server.js
 ### 部署
 
 - 目标站点：<https://37lnqhcjyj06f6nb25h.traesite.cn/>（Site ID `37lnqhcjyj06f6nb25h`，名称 `jy_tr_shengchan_191`；2026-11-24 旧站点 `37lgm74jo9fy2ekatws` 已失效返回 404，重建站点后恢复）。
-- 类型：FunctionWeb（Node 20）；构建安装生产依赖，将 `server.js`、`index.html`、`manifest.json`、`sw.js`、`icons/` 与 `node_modules` 放入 `dist/`；启动 `node server.js`，端口 8000（`run.sh` 内设置 `DEPLOY_RUN_PORT=8000`）。
+- 类型：FunctionWeb（Node 20）；构建安装生产依赖，将 `server.js`、`index.html`、`manifest.webmanifest`、`sw.js`、`icons/` 与 `node_modules` 放入 `dist/`；启动 `node server.js`，端口 8000（`run.sh` 内设置 `DEPLOY_RUN_PORT=8000`）。
 - 运行时需配置云端存储凭证：Supabase 的 `COZE_SUPABASE_URL` + `COZE_SUPABASE_ANON_KEY`/`COZE_SUPABASE_SERVICE_ROLE_KEY`，或 GitHub 私有仓库后端的 `PORTFOLIO_GH_AUTH`（+ 可选 `PORTFOLIO_GH_REPO`、`PORTFOLIO_GH_PATH`）。都未配置时 `/api/version` 返回 `cloud_sync: false`，应用降级为纯本地存储。
 - 代码发布后需单独部署；部署完成应校验线上 `index.html` 哈希与部署源一致，并检查 `/api/version`。
 
