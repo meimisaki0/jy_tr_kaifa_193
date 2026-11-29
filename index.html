@@ -6106,41 +6106,42 @@
         function symbolTotalsAcrossCats() {
             const map = {};
 
-            // 递归收集所有叶子节点（没有子类的节点）
-            function collectLeafNodes(node, cat) {
-                const hasChildren = node.children && node.children.length > 0;
-
-                if (hasChildren) {
-                    // 如果有子类，递归遍历子类，不统计自身
-                    for (const ch of node.children) {
-                        collectLeafNodes(ch, cat);
-                    }
-                } else {
-                    // 没有子类，是叶子节点，统计自身
-                    const sym = (node.symbol || "").trim();
-                    if (!sym) return;
-
-                    const sp = nodeFirstSlotPos(node);
-                    if (sp <= 0) return;
-
-                    if (!map[sym]) {
-                        map[sym] = {
-                            sym: sym,
-                            byCat: { "1": 0, "2": 0, "3": 0 },
-                            total: 0,
-                            amt: 0
-                        };
-                    }
-                    map[sym].byCat[cat] = round2(map[sym].byCat[cat] + sp);
-                    map[sym].total = round2(map[sym].total + sp);
-                    const a = calcAmtTree(getSlot(node, 0).pos);
-                    if (a != null) map[sym].amt = round2(map[sym].amt + a);
+            function addItem(sym, cat, sp, posStr) {
+                if (!(sp > 0)) return;
+                // 未命名的标的/子类也要计入，避免合计漏算
+                const key = (sym || "").trim() || "未命名";
+                if (!map[key]) {
+                    map[key] = {
+                        sym: key,
+                        byCat: { "1": 0, "2": 0, "3": 0 },
+                        total: 0,
+                        amt: 0
+                    };
                 }
+                map[key].byCat[cat] = round2(map[key].byCat[cat] + sp);
+                map[key].total = round2(map[key].total + sp);
+                const a = calcAmtTree(posStr);
+                if (a != null) map[key].amt = round2(map[key].amt + a);
             }
 
+            // 与 #roPosTotal（sumCategory）口径一致：按顶层标的统计其首个仓位
             for (const c of ["1", "2", "3"]) {
                 for (const n of state.tree[c]) {
-                    collectLeafNodes(n, c);
+                    const parentPos = nodeFirstSlotPos(n);
+                    const chs = n.children || [];
+                    if (!chs.length) {
+                        addItem(n.symbol, c, parentPos, getSlot(n, 0).pos);
+                        continue;
+                    }
+                    let childSum = 0;
+                    for (const ch of chs) {
+                        const sp = nodeFirstSlotPos(ch);
+                        childSum = round2(childSum + sp);
+                        addItem(ch.symbol, c, sp, getSlot(ch, 0).pos);
+                    }
+                    // 父级仓位中尚未分配给子类的部分仍属于该标的
+                    const rest = round2(parentPos - childSum);
+                    if (rest > 0) addItem(n.symbol, c, rest, String(rest));
                 }
             }
 
@@ -7114,4 +7115,4 @@
 
 
 </html>
-<!-- 2026年11月28日 1 -->
+<!-- 2026年11月29日 1 -->
