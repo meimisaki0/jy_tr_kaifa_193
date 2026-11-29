@@ -6103,6 +6103,18 @@
             ]);
         }
 
+        /* 子类未选标的时，用其下拉框默认显示的名称参与合计与同名合并（中线按分组首个标的），避免出现「未命名」 */
+        function childDisplaySymbol(cat, parentNode, child) {
+            const s = (child.symbol || "").trim();
+            if (s) return s;
+            if (cat === "1" || cat === "2") {
+                const idx = state.tree[cat].indexOf(parentNode);
+                const grp = CAT1_SYMBOL_GROUPS[idx] || [];
+                if (grp.length) return grp[0];
+            }
+            return (parentNode.symbol || "").trim();
+        }
+
         function symbolTotalsAcrossCats() {
             const map = {};
 
@@ -6137,7 +6149,7 @@
                     for (const ch of chs) {
                         const sp = nodeFirstSlotPos(ch);
                         childSum = round2(childSum + sp);
-                        addItem(ch.symbol, c, sp, getSlot(ch, 0).pos);
+                        addItem(childDisplaySymbol(c, n, ch), c, sp, getSlot(ch, 0).pos);
                     }
                     // 父级仓位中尚未分配给子类的部分仍属于该标的
                     const rest = round2(parentPos - childSum);
@@ -7115,4 +7127,4 @@
 
 
 </html>
-<!-- 2026年11月29日 1 -->
+<!-- 2026年11月29日 2 -->
