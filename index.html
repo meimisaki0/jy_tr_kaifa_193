@@ -2392,6 +2392,52 @@
 
         /* 状态与交互差异只用背景/文字/发光表现，不改边框颜色；
            输入框聚焦沿用 input.inp:focus 的外发光，不再覆盖边框色 */
+
+        /* ===== 仓位历史 ===== */
+        #histCard { padding: 10px 10px 8px; }
+        .hist-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+        .hist-title { font-weight: 700; font-size: 14px; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+        .hist-sub { font-weight: 400; font-size: 11px; color: var(--muted); }
+        .hist-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+        .hist-seg { display: flex; border: 1px solid var(--bd); border-radius: 8px; overflow: hidden; }
+        .hist-seg button { background: transparent; border: 0; color: var(--muted); font-size: 11px; padding: 5px 8px; cursor: pointer; }
+        .hist-seg button.on { background: rgba(59, 130, 246, .18); color: var(--accent2); }
+        .hist-chart-wrap { position: relative; margin-top: 8px; width: 100%; height: 200px; }
+        .hist-chart-wrap svg { width: 100%; height: 100%; display: block; touch-action: pan-y; }
+        .hist-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
+        .hist-tip { position: absolute; pointer-events: none; background: rgba(10, 18, 34, .96); border: 1px solid var(--bd-hi); border-radius: 8px; padding: 6px 8px; font-size: 11px; color: var(--txt); white-space: nowrap; display: none; z-index: 3; }
+        .hist-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+        .hist-legend button { border: 1px solid var(--bd); background: transparent; color: var(--txt); font-size: 11px; border-radius: 999px; padding: 3px 9px; display: flex; align-items: center; gap: 5px; cursor: pointer; opacity: .45; }
+        .hist-legend button.on { opacity: 1; border-color: var(--bd-hi); }
+        .hist-legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+        .hist-list-head { display: flex; justify-content: space-between; align-items: center; margin: 10px 2px 4px; font-size: 12px; color: var(--muted); }
+        .hist-more { background: none; border: 0; color: var(--accent2); font-size: 11px; cursor: pointer; }
+        .hist-list { display: flex; flex-direction: column; }
+        .hist-row { display: flex; align-items: center; gap: 8px; padding: 7px 2px; border-top: 1px solid var(--bd); }
+        .hist-row:first-child { border-top: 0; }
+        .hist-row-main { flex: 1; min-width: 0; }
+        .hist-date { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+        .hist-src { font-size: 10px; font-weight: 400; color: var(--muted); border: 1px solid var(--bd); border-radius: 6px; padding: 0 5px; }
+        .hist-vals { font-size: 11px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+        .hist-vals b { color: var(--green); font-size: 12px; }
+        .hist-restore { flex: none; border: 1px solid var(--bd-hi); background: rgba(59, 130, 246, .14); color: var(--accent2); border-radius: 8px; font-size: 11px; padding: 5px 10px; cursor: pointer; }
+        .hist-restore:disabled { opacity: .4; }
+        .hist-modal { position: fixed; inset: 0; background: rgba(3, 8, 18, .66); display: none; align-items: flex-end; justify-content: center; z-index: 80; padding: 0 8px calc(8px + var(--safe-b)); }
+        .hist-modal.show { display: flex; }
+        .hist-modal-box { width: 100%; max-width: 520px; background: var(--card); border: 1px solid var(--bd-hi); border-radius: 14px 14px 10px 10px; padding: 14px; }
+        .hist-modal-title { font-weight: 700; font-size: 14px; margin-bottom: 8px; }
+        .hist-modal-body { font-size: 12px; color: var(--txt); line-height: 1.65; }
+        .hist-modal-body .diff { color: var(--gold2); }
+        .hist-modal-body .warn { color: var(--muted); margin-top: 6px; font-size: 11px; }
+        .hist-modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+        .hist-undo-bar { position: fixed; left: 8px; right: 8px; top: calc(8px + env(safe-area-inset-top, 0px)); z-index: 90; background: rgba(17, 26, 46, .98); border: 1px solid var(--bd-hi); border-radius: 10px; padding: 8px 10px; display: flex; align-items: center; gap: 8px; font-size: 12px; box-shadow: 0 8px 24px rgba(0, 0, 0, .45); }
+        .hist-undo-bar span { flex: 1; }
+        .hist-undo-btn { border: 1px solid var(--gold); background: rgba(245, 158, 11, .16); color: var(--gold2); border-radius: 8px; padding: 5px 10px; font-size: 12px; cursor: pointer; }
+        .hist-undo-close { background: none; border: 0; color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; padding: 0 2px; }
+        @media (max-width: 420px) {
+            .hist-actions { width: 100%; justify-content: space-between; }
+            .hist-chart-wrap { height: 180px; }
+        }
     </style>
     <link rel="stylesheet"
         href="https://fonts.bytedance.com/dfd/api/v1/css?family=DOUYINSANSBOLD-GB:500&amp;display=swap&amp;t=fd8d3e33-ea5c-40c1-a38b-bf6529186903">
@@ -3451,6 +3497,53 @@
                 <div id="grandInner" class="line">仓位总计：<strong class="hl-num">0</strong> %　持仓金额总计：<strong
                         class="hl-num">0</strong> ￥</div>
             </div>
+        </div>
+
+        <!-- 仓位历史 -->
+        <div class="card" id="histCard">
+            <div class="hist-head">
+                <div class="hist-title">仓位历史 <span class="hist-sub" id="histStatus">加载中…</span></div>
+                <div class="hist-actions">
+                    <div class="hist-seg" id="histRange">
+                        <button type="button" data-hist-range="30">30天</button>
+                        <button type="button" data-hist-range="90" class="on">90天</button>
+                        <button type="button" data-hist-range="365">365天</button>
+                    </div>
+                    <div class="hist-seg" id="histMode">
+                        <button type="button" data-hist-mode="cat" class="on">分类</button>
+                        <button type="button" data-hist-mode="sym">标的</button>
+                    </div>
+                    <button type="button" class="btn btn-sm" id="histCaptureBtn">记录今日</button>
+                    <button type="button" class="btn btn-sm" id="histExportBtn">导出</button>
+                </div>
+            </div>
+            <div class="hist-chart-wrap" id="histChartWrap">
+                <div class="hist-empty" id="histEmpty">暂无历史数据</div>
+                <div class="hist-tip" id="histTip"></div>
+            </div>
+            <div class="hist-legend" id="histLegend"></div>
+            <div class="hist-list-head">
+                <span>按天记录（默认最近 30 天）</span>
+                <button type="button" class="hist-more" id="histMoreBtn">展开全部</button>
+            </div>
+            <div class="hist-list" id="histList"></div>
+        </div>
+
+        <div class="hist-modal" id="histModal" aria-hidden="true">
+            <div class="hist-modal-box">
+                <div class="hist-modal-title" id="histModalTitle">恢复仓位</div>
+                <div class="hist-modal-body" id="histModalBody"></div>
+                <div class="hist-modal-actions">
+                    <button type="button" class="btn btn-sm" id="histModalCancel">取消</button>
+                    <button type="button" class="btn btn-sm btn-primary" id="histModalOk">确认恢复</button>
+                </div>
+            </div>
+        </div>
+
+        <div class="hist-undo-bar" id="histUndoBar" style="display:none;">
+            <span id="histUndoText"></span>
+            <button type="button" class="hist-undo-btn" id="histUndoBtn">撤销</button>
+            <button type="button" class="hist-undo-close" id="histUndoClose" aria-label="关闭">×</button>
         </div>
 
 
@@ -6443,6 +6536,478 @@
             state = next; saveState(state); applyLimitsToDom(); renderAll();
         }
 
+        /* ---- 仓位历史（快照列表 + 折线图 + 恢复/撤销） ---- */
+        const HistoryUI = (() => {
+            const API = "/api/history";
+            const CAT_KEYS = ["1", "2", "3", "all"];
+            const CAT_NAME = { "1": "短线", "2": "中线", "3": "长线", all: "合计" };
+            const CAT_COLOR = { "1": "#f59e0b", "2": "#60a5fa", "3": "#a78bfa", all: "#22c55e" };
+            const SYM_COLORS = ["#f59e0b", "#60a5fa", "#a78bfa", "#22c55e", "#f472b6", "#7b8ca8"];
+            const hiddenSeries = Object.create(null);
+            let range = 90, mode = "cat", entries = [], loadedFull = false;
+            let listExpanded = false, loading = false, lastLoadAt = 0;
+            let legendSeries = [], pendingRestore = null, bound = false;
+
+            const $ = id => document.getElementById(id);
+            const pad2 = n => String(n).padStart(2, "0");
+            function esc(s) {
+                return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+            }
+            function fmtPct(v) {
+                const n = Number(v);
+                if (!Number.isFinite(n)) return "0";
+                return String(Math.round((n + Number.EPSILON) * 100) / 100);
+            }
+            function fmtAmt(v) {
+                const n = Number(v);
+                if (!Number.isFinite(n)) return "0";
+                return n.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
+            }
+            function todayStr() {
+                const p = toUTC8Parts(new Date());
+                return p.year + "-" + pad2(p.month) + "-" + pad2(p.day);
+            }
+            function dateAddStr(s, n) {
+                const a = String(s).split("-").map(Number);
+                const t = new Date(Date.UTC(a[0], a[1] - 1, a[2]) + n * 86400000);
+                return t.getUTCFullYear() + "-" + pad2(t.getUTCMonth() + 1) + "-" + pad2(t.getUTCDate());
+            }
+            function dateOrd(s) {
+                const a = String(s).split("-").map(Number);
+                return Math.round(Date.UTC(a[0], a[1] - 1, a[2]) / 86400000);
+            }
+            function canEdit() { return !window.__APP_READONLY; }
+            function setStatus(text) { const el = $("histStatus"); if (el) el.textContent = text; }
+
+            async function api(path, options) {
+                const res = await fetch(path, Object.assign({ cache: "no-store" }, options || {}));
+                let body = null;
+                try { body = await res.json(); } catch (e) { body = null; }
+                if (!res.ok) {
+                    const err = new Error((body && body.error) || ("HTTP " + res.status));
+                    err.status = res.status;
+                    throw err;
+                }
+                return body || {};
+            }
+
+            /* ---- 数据加载 ---- */
+            async function load() {
+                if (loading) return;
+                loading = true;
+                setStatus("加载中…");
+                try {
+                    const to = todayStr();
+                    const from = dateAddStr(to, -(range - 1));
+                    const full = mode === "sym";
+                    const r = await api(API + "?from=" + from + "&to=" + to + (full ? "&full=1" : ""));
+                    entries = Array.isArray(r.entries) ? r.entries : [];
+                    loadedFull = full;
+                    lastLoadAt = Date.now();
+                    setStatus("共 " + entries.length + " 天");
+                    renderChart();
+                    renderList();
+                    setActionsEnabled(true);
+                } catch (e) {
+                    entries = [];
+                    renderChart();
+                    renderList();
+                    setActionsEnabled(false);
+                    setStatus(e.status === 503 ? "历史功能未启用" : "加载失败");
+                    if (e.status !== 503) console.warn("[history] 加载失败:", e.message);
+                } finally {
+                    loading = false;
+                }
+            }
+            function setActionsEnabled(on) {
+                ["histCaptureBtn", "histExportBtn"].forEach(id => {
+                    const btn = $(id);
+                    if (!btn) return;
+                    btn.disabled = !on || (id === "histCaptureBtn" && !canEdit());
+                });
+                document.querySelectorAll("[data-hist-restore]").forEach(btn => {
+                    btn.disabled = !on || !canEdit() || navigator.onLine === false;
+                });
+            }
+
+            /* ---- 序列构造 ---- */
+            function currentTotals() {
+                let all = 0, amount = 0;
+                ["1", "2", "3"].forEach(c => {
+                    const r = sumCategory(c);
+                    all = round2(all + r.sp);
+                    amount = round2(amount + r.sa);
+                });
+                return { all: all, amount: amount };
+            }
+            function catSeries() {
+                return CAT_KEYS.map(k => ({
+                    key: k,
+                    label: CAT_NAME[k],
+                    color: CAT_COLOR[k],
+                    values: entries.map(e => Number(e.totals && e.totals[k]) || 0)
+                }));
+            }
+            function symSeries() {
+                const per = entries.map(e => {
+                    const map = new Map();
+                    const tree = (e.data && e.data.tree) || {};
+                    ["1", "2", "3"].forEach(c => (tree[c] || []).forEach(n => {
+                        const sym = String((n && n.symbol) || "").trim();
+                        if (!sym) return;
+                        const slot = n.slots && n.slots[0];
+                        const p = toNum(slot && slot.pos);
+                        if (!Number.isFinite(p) || p < 0) return;
+                        map.set(sym, round2((map.get(sym) || 0) + p));
+                    }));
+                    return map;
+                });
+                const latest = per[per.length - 1] || new Map();
+                const top = Array.from(latest.entries()).sort((a, b) => b[1] - a[1]).slice(0, 5).map(x => x[0]);
+                const list = top.map((sym, i) => ({
+                    key: "s:" + sym,
+                    label: sym,
+                    color: SYM_COLORS[i % SYM_COLORS.length],
+                    values: per.map(m => m.get(sym) || 0)
+                }));
+                const other = per.map(m => {
+                    let s = 0;
+                    m.forEach((v, k) => { if (top.indexOf(k) < 0) s += v; });
+                    return round2(s);
+                });
+                if (other.some(v => v > 0)) {
+                    list.push({ key: "other", label: "其他", color: SYM_COLORS[5], values: other });
+                }
+                return list;
+            }
+            function seriesOn(key) { return !hiddenSeries[key]; }
+
+            /* ---- 图表 ---- */
+            function renderChart() {
+                const wrap = $("histChartWrap");
+                if (!wrap) return;
+                const old = wrap.querySelector("svg");
+                if (old) old.remove();
+                const emptyEl = $("histEmpty");
+                const tip = $("histTip");
+                if (tip) tip.style.display = "none";
+                legendSeries = mode === "sym" ? symSeries() : catSeries();
+                renderLegend();
+                if (!entries.length) {
+                    if (emptyEl) { emptyEl.textContent = "暂无历史数据"; emptyEl.style.display = "flex"; }
+                    return;
+                }
+                const shown = legendSeries.filter(s => seriesOn(s.key));
+                if (!shown.length) {
+                    if (emptyEl) { emptyEl.textContent = "全部曲线已关闭"; emptyEl.style.display = "flex"; }
+                    return;
+                }
+                if (emptyEl) emptyEl.style.display = "none";
+
+                const W = Math.max(240, Math.round(wrap.clientWidth || 320));
+                const H = Math.max(140, Math.round(wrap.clientHeight || 180));
+                const padL = 36, padR = 10, padT = 10, padB = 24;
+                const x0 = dateOrd(entries[0].date), x1 = dateOrd(entries[entries.length - 1].date);
+                const spanX = Math.max(1, x1 - x0);
+                let maxV = 0;
+                shown.forEach(s => s.values.forEach(v => { if (v > maxV) maxV = v; }));
+                const step = maxV <= 50 ? 10 : (maxV <= 100 ? 20 : 50);
+                const yMax = Math.max(step, Math.ceil(maxV / step) * step);
+                const pxOf = d => padL + (dateOrd(d) - x0) / spanX * (W - padL - padR);
+                const pyOf = v => H - padB - (v / yMax) * (H - padT - padB);
+
+                let svg = '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" width="100%" height="100%">';
+                // 横向网格与纵轴刻度
+                for (let v = 0; v <= yMax + 0.001; v += step) {
+                    const y = pyOf(v).toFixed(1);
+                    svg += '<line x1="' + padL + '" y1="' + y + '" x2="' + (W - padR) + '" y2="' + y + '" stroke="#1e2d4a" stroke-width="1"/>';
+                    svg += '<text x="' + (padL - 6) + '" y="' + (Number(y) + 3.5).toFixed(1) + '" text-anchor="end" font-size="9" fill="#7b8ca8">' + v + '%</text>';
+                }
+                // 横轴日期
+                const labelIdx = entries.length > 2 ? [0, Math.floor((entries.length - 1) / 2), entries.length - 1] : [0];
+                labelIdx.forEach((idx, i) => {
+                    const px = pxOf(entries[idx].date);
+                    const anchor = i === 0 ? "start" : (i === labelIdx.length - 1 ? "end" : "middle");
+                    svg += '<text x="' + px.toFixed(1) + '" y="' + (H - 7) + '" text-anchor="' + anchor + '" font-size="9" fill="#7b8ca8">' + entries[idx].date.slice(5) + '</text>';
+                });
+                // 折线
+                shown.forEach(s => {
+                    const pts = s.values.map((v, i) => pxOf(entries[i].date).toFixed(1) + "," + pyOf(v).toFixed(1)).join(" ");
+                    svg += '<polyline fill="none" stroke="' + s.color + '" stroke-width="' + (s.key === "all" ? 2.4 : 1.8) + '" stroke-linecap="round" stroke-linejoin="round" points="' + pts + '"/>';
+                    if (entries.length === 1) {
+                        svg += '<circle cx="' + pxOf(entries[0].date).toFixed(1) + '" cy="' + pyOf(s.values[0]).toFixed(1) + '" r="3" fill="' + s.color + '"/>';
+                    }
+                });
+                svg += '</svg>';
+                wrap.insertAdjacentHTML("beforeend", svg);
+
+                const svgEl = wrap.querySelector("svg");
+                if (svgEl && tip) {
+                    svgEl.addEventListener("pointermove", ev => {
+                        const rect = svgEl.getBoundingClientRect();
+                        const sx = rect.width ? (W / rect.width) : 1;
+                        const x = (ev.clientX - rect.left) * sx;
+                        let best = 0, bestD = Infinity;
+                        for (let i = 0; i < entries.length; i++) {
+                            const d = Math.abs(pxOf(entries[i].date) - x);
+                            if (d < bestD) { bestD = d; best = i; }
+                        }
+                        const e = entries[best];
+                        const lines = shown.map(s => '<span style="color:' + s.color + '">●</span> ' + esc(s.label) + " " + fmtPct(s.values[best]) + "%");
+                        tip.innerHTML = "<b>" + esc(e.date.slice(5)) + "</b><br>" + lines.join("<br>");
+                        tip.style.display = "block";
+                        const tw = tip.offsetWidth || 96;
+                        const left = Math.max(2, Math.min(x / sx + 10, rect.width - tw - 2));
+                        tip.style.left = left + "px";
+                        tip.style.top = "6px";
+                    });
+                    svgEl.addEventListener("pointerleave", () => { tip.style.display = "none"; });
+                }
+            }
+            function renderLegend() {
+                const box = $("histLegend");
+                if (!box) return;
+                box.innerHTML = legendSeries.map(s =>
+                    '<button type="button" data-hist-key="' + esc(s.key) + '" class="' + (seriesOn(s.key) ? "on" : "") + '"><i style="background:' + s.color + '"></i>' + esc(s.label) + "</button>"
+                ).join("");
+            }
+
+            /* ---- 按天列表 ---- */
+            function renderList() {
+                const box = $("histList");
+                if (!box) return;
+                const rows = entries.slice().reverse();
+                const shown = listExpanded ? rows : rows.slice(0, 30);
+                box.innerHTML = shown.length ? shown.map(e => {
+                    const t = e.totals || {};
+                    const tag = e.source === "manual" ? "手动" : (e.recovered ? "补记" : "自动");
+                    const disabled = (!canEdit() || navigator.onLine === false) ? " disabled" : "";
+                    return '<div class="hist-row">' +
+                        '<div class="hist-row-main">' +
+                        '<div class="hist-date">' + esc(e.date.slice(5)) + '<span class="hist-src">' + tag + '</span></div>' +
+                        '<div class="hist-vals"><b>' + fmtPct(t.all) + '%</b>' +
+                        '<span>短 ' + fmtPct(t["1"]) + '</span><span>中 ' + fmtPct(t["2"]) + '</span><span>长 ' + fmtPct(t["3"]) + '</span></div>' +
+                        '</div>' +
+                        '<button type="button" class="hist-restore" data-hist-restore="' + esc(e.date) + '"' + disabled + '>恢复</button>' +
+                        '</div>';
+                }).join("") : '<div class="hist-empty" style="position:static;">暂无历史数据</div>';
+                const more = $("histMoreBtn");
+                if (more) {
+                    more.textContent = listExpanded ? "收起" : "展开全部";
+                    more.style.display = rows.length > 30 ? "" : "none";
+                }
+            }
+
+            /* ---- 恢复 / 撤销 ---- */
+            function applySnapshot(snap) {
+                if (!snap) throw new Error("快照为空");
+                const merged = Object.assign({}, snap);
+                // 只恢复仓位与上限档位，附加记录/备注/备忘录沿用当前
+                merged.excluded = state.excluded;
+                merged.noteOptions = state.noteOptions;
+                merged.userMemo = state.userMemo;
+                const next = parseStateV5(merged);
+                state = next;
+                saveState(state);
+                applyLimitsToDom();
+                renderAll();
+            }
+            async function openRestore(date) {
+                if (!canEdit()) return;
+                if (navigator.onLine === false) { setStatus("离线，无法恢复"); return; }
+                try {
+                    let entry = entries.find(e => e.date === date) || null;
+                    if (!entry || !entry.data) {
+                        const r = await api(API + "/" + date);
+                        entry = r.entry || null;
+                    }
+                    if (!entry || !entry.data) { setStatus("该日无完整快照"); return; }
+                    pendingRestore = entry;
+                    const cur = currentTotals();
+                    const t = entry.totals || {};
+                    const diff = round2(Number(t.all || 0) - cur.all);
+                    const sign = diff > 0 ? "+" : "";
+                    $("histModalTitle").textContent = "恢复 " + date.slice(5) + " 的仓位";
+                    $("histModalBody").innerHTML =
+                        "<div>那天合计 <b>" + fmtPct(t.all) + "%</b> → 当前 <b>" + fmtPct(cur.all) + "%</b> " +
+                        '<span class="diff">(' + sign + fmtPct(diff) + "%)</span></div>" +
+                        "<div>那天金额 ¥" + fmtAmt(t.amount) + " → 当前 ¥" + fmtAmt(cur.amount) + "</div>" +
+                        '<div class="warn">只恢复仓位与上限档位；附加记录、备注、备忘录不动；恢复前自动保存撤销点（24 小时内可撤销）。</div>';
+                    $("histModal").classList.add("show");
+                    $("histModal").setAttribute("aria-hidden", "false");
+                } catch (e) {
+                    setStatus(e.status === 404 ? "该日无快照" : "读取快照失败");
+                }
+            }
+            function closeModal() {
+                pendingRestore = null;
+                $("histModal").classList.remove("show");
+                $("histModal").setAttribute("aria-hidden", "true");
+            }
+            async function confirmRestore() {
+                const entry = pendingRestore;
+                if (!entry) return;
+                const btn = $("histModalOk");
+                btn.disabled = true;
+                try {
+                    await api(API + "/undo", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ state: state })
+                    });
+                    applySnapshot(entry.data);
+                    closeModal();
+                    setStatus("已恢复到 " + entry.date.slice(5));
+                    await load();
+                    await checkUndo();
+                } catch (e) {
+                    setStatus("恢复失败：" + (e.message || e));
+                } finally {
+                    btn.disabled = false;
+                }
+            }
+            function showUndoBar(text) {
+                const bar = $("histUndoBar");
+                if (!bar) return;
+                $("histUndoText").textContent = text;
+                bar.style.display = "flex";
+            }
+            function hideUndoBar() {
+                const bar = $("histUndoBar");
+                if (bar) bar.style.display = "none";
+            }
+            async function checkUndo() {
+                try {
+                    const r = await api(API + "/undo");
+                    if (r && r.undo) showUndoBar("已恢复过仓位 · 24 小时内可撤销");
+                    else hideUndoBar();
+                } catch (e) { hideUndoBar(); }
+            }
+            async function doUndo() {
+                try {
+                    const r = await api(API + "/undo");
+                    if (!r || !r.undo || !r.undo.data) { hideUndoBar(); return; }
+                    applySnapshot(r.undo.data);
+                    await api(API + "/undo", { method: "DELETE" });
+                    hideUndoBar();
+                    setStatus("已撤销恢复");
+                    await load();
+                } catch (e) {
+                    setStatus("撤销失败：" + (e.message || e));
+                }
+            }
+
+            /* ---- 手动记录 / 导出 ---- */
+            async function captureToday() {
+                if (!canEdit()) return;
+                try {
+                    setStatus("记录中…");
+                    await api(API + "/capture", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ state: state, source: "manual", force: true })
+                    });
+                    await load();
+                } catch (e) {
+                    setStatus(e.status === 503 ? "历史功能未启用" : "记录失败");
+                }
+            }
+            function exportHistory() {
+                const p = toUTC8Parts(new Date());
+                const payload = {
+                    exported_at: new Date().toISOString(),
+                    range_days: range,
+                    entries: entries
+                };
+                const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = "position_history_" + p.year + pad2(p.month) + pad2(p.day) + ".json";
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                URL.revokeObjectURL(url);
+            }
+
+            /* ---- 事件绑定 ---- */
+            function bind() {
+                if (bound) return;
+                bound = true;
+                const rangeBox = $("histRange");
+                if (rangeBox) rangeBox.addEventListener("click", ev => {
+                    const btn = ev.target.closest("[data-hist-range]");
+                    if (!btn) return;
+                    range = Number(btn.getAttribute("data-hist-range")) || 90;
+                    rangeBox.querySelectorAll("button").forEach(b => b.classList.toggle("on", b === btn));
+                    load();
+                });
+                const modeBox = $("histMode");
+                if (modeBox) modeBox.addEventListener("click", ev => {
+                    const btn = ev.target.closest("[data-hist-mode]");
+                    if (!btn) return;
+                    const next = btn.getAttribute("data-hist-mode") === "sym" ? "sym" : "cat";
+                    modeBox.querySelectorAll("button").forEach(b => b.classList.toggle("on", b === btn));
+                    if (next === mode && loadedFull === (next === "sym")) { renderChart(); return; }
+                    mode = next;
+                    load();
+                });
+                const legend = $("histLegend");
+                if (legend) legend.addEventListener("click", ev => {
+                    const btn = ev.target.closest("[data-hist-key]");
+                    if (!btn) return;
+                    const key = btn.getAttribute("data-hist-key");
+                    if (hiddenSeries[key]) delete hiddenSeries[key];
+                    else hiddenSeries[key] = true;
+                    renderChart();
+                });
+                const list = $("histList");
+                if (list) list.addEventListener("click", ev => {
+                    const btn = ev.target.closest("[data-hist-restore]");
+                    if (btn) openRestore(btn.getAttribute("data-hist-restore"));
+                });
+                const more = $("histMoreBtn");
+                if (more) more.addEventListener("click", () => {
+                    listExpanded = !listExpanded;
+                    renderList();
+                });
+                const cap = $("histCaptureBtn");
+                if (cap) cap.addEventListener("click", captureToday);
+                const exp = $("histExportBtn");
+                if (exp) exp.addEventListener("click", exportHistory);
+                const cancel = $("histModalCancel");
+                if (cancel) cancel.addEventListener("click", closeModal);
+                const ok = $("histModalOk");
+                if (ok) ok.addEventListener("click", confirmRestore);
+                const modal = $("histModal");
+                if (modal) modal.addEventListener("click", ev => { if (ev.target === modal) closeModal(); });
+                const undoBtn = $("histUndoBtn");
+                if (undoBtn) undoBtn.addEventListener("click", doUndo);
+                const undoClose = $("histUndoClose");
+                if (undoClose) undoClose.addEventListener("click", hideUndoBar);
+
+                let resizeTimer = null;
+                window.addEventListener("resize", () => {
+                    clearTimeout(resizeTimer);
+                    resizeTimer = setTimeout(() => { if (entries.length) renderChart(); }, 200);
+                });
+                window.addEventListener("online", () => { setActionsEnabled(true); load(); });
+                window.addEventListener("offline", () => setStatus("离线"));
+                document.addEventListener("visibilitychange", () => {
+                    if (document.visibilityState === "visible" && Date.now() - lastLoadAt > 5 * 60000) load();
+                });
+            }
+
+            function init() {
+                if (!$("histCard")) return;
+                bind();
+                load();
+                checkUndo();
+            }
+
+            return { init: init, reload: load, currentTotals: currentTotals };
+        })();
+
         /* ---- 初始化 ---- */
         function init() {
             initSchDayPop();
@@ -6466,9 +7031,6 @@
             ["gTotalMain", "gStep"].forEach(id => {
                 const el = document.getElementById(id);
                 el.addEventListener("input", () => {
-                    // #region agent log
-                    fetch('http://127.0.0.1:7485/ingest/267f1949-ea8f-48d0-bb35-7bfd3fea634c', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Debug-Session-Id': 'fe81c7' }, body: JSON.stringify({ sessionId: 'fe81c7', location: 'index.html:gGlobalInput', message: 'input before sync', data: { id, raw: el.value, endsDot: String(el.value).endsWith('.') }, timestamp: Date.now(), hypothesisId: 'H2' }) }).catch(() => { });
-                    // #endregion
                     syncLimitsFromDom();
                     debouncedSave();
                     refreshPosSummariesOnly();
@@ -6523,6 +7085,9 @@
             });
 
             renderAll();
+
+            /* 仓位历史卡片 */
+            try { HistoryUI.init(); } catch (e) { console.warn("[history] init:", e); }
 
             /* 每30秒刷新行底色 */
             setInterval(refreshAllRowSchedules, 30000);
@@ -7127,4 +7692,4 @@
 
 
 </html>
-<!-- 2026年11月29日 2 -->
+<!-- 2026年12月1日 1 -->

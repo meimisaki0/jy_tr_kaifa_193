@@ -245,13 +245,325 @@ async function storeDelete() {
   throw new Error('云端存储未配置');
 }
 
+// ===== 仓位历史（旁路存储：history/YYYY-MM.json） =====
+// 快照只保留仓位口径字段：标的、仓位、上限、档位、三大类上限、总金额、步长、子类占比、附加记录名称/金额
+// 备注、时段、备忘录不进入快照
+const HISTORY_DIR = 'history';
+const HISTORY_META_PATH = 'history/meta.json';
+const HISTORY_RETAIN_DAYS = 730;
+const UNDO_TTL_MS = 24 * 3600 * 1000;
+const MAX_FILL_DAYS = 730;
+const BJ_OFFSET_MS = 8 * 3600 * 1000;
+
+function historyEnabled() { return githubConfigured(); }
+function hrRound2(n) { return Math.round((Number(n) + Number.EPSILON) * 100) / 100; }
+function bjDateStr(input) {
+  const ms = input instanceof Date ? input.getTime() : (input == null ? Date.now() : Number(input));
+  const t = new Date(ms + BJ_OFFSET_MS);
+  return t.getUTCFullYear() + '-' + String(t.getUTCMonth() + 1).padStart(2, '0') + '-' + String(t.getUTCDate()).padStart(2, '0');
+}
+function parseDateStr(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+  if (!m) return null;
+  const y = +m[1], mo = +m[2], d = +m[3];
+  const t = new Date(Date.UTC(y, mo - 1, d));
+  if (t.getUTCFullYear() !== y || t.getUTCMonth() !== mo - 1 || t.getUTCDate() !== d) return null;
+  return { y, m: mo, d };
+}
+function dateAdd(s, n) {
+  const p = parseDateStr(s);
+  if (!p) return null;
+  return bjDateStr(Date.UTC(p.y, p.m - 1, p.d) + n * 86400000);
+}
+function monthOf(s) { return String(s || '').slice(0, 7); }
+function prevMonth(month) {
+  const p = month.split('-').map(Number);
+  const t = new Date(Date.UTC(p[0], p[1] - 2, 1));
+  return t.getUTCFullYear() + '-' + String(t.getUTCMonth() + 1).padStart(2, '0');
+}
+function nextMonth(month) {
+  const p = month.split('-').map(Number);
+  const t = new Date(Date.UTC(p[0], p[1], 1));
+  return t.getUTCFullYear() + '-' + String(t.getUTCMonth() + 1).padStart(2, '0');
+}
+function isMonthEnd(dateStr) {
+  const p = parseDateStr(dateStr);
+  if (!p) return false;
+  return new Date(Date.UTC(p.y, p.m, 0)).getUTCDate() === p.d;
+}
+function bjEndOfDay(dateStr) { return dateStr + 'T23:59:59+08:00'; }
+
+function cleanNodeForSnapshot(n) {
+  if (!n || typeof n !== 'object') return null;
+  const slots = Array.isArray(n.slots) ? n.slots : [];
+  const out = {
+    id: n.id != null ? String(n.id) : '',
+    symbol: String(n.symbol != null ? n.symbol : ''),
+    posLimit: String(n.posLimit != null ? n.posLimit : ''),
+    slots: [0, 1, 2].map(i => ({ pos: slots[i] && slots[i].pos != null ? String(slots[i].pos) : '' })),
+    children: (Array.isArray(n.children) ? n.children : []).map(cleanNodeForSnapshot).filter(Boolean),
+  };
+  if (n.share != null) out.share = String(n.share);
+  if (Array.isArray(n.vote)) out.vote = n.vote.map(String);
+  if (n.gear != null) out.gear = String(n.gear);
+  return out;
+}
+function cleanStateForSnapshot(st) {
+  const src = (st && st.tree) || {};
+  const lim = (st && st.limits) || {};
+  const numOr = (v, d) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
+  return {
+    version: 5,
+    globalTotalForTree: numOr(st && st.globalTotalForTree, 0),
+    positionStep: numOr(st && st.positionStep, 1),
+    limits: { '1': numOr(lim['1'], 10), '2': numOr(lim['2'], 40), '3': numOr(lim['3'], 100) },
+    cat1Mode: String((st && st.cat1Mode) || '1'),
+    catHeaderInputs: (st && st.catHeaderInputs && typeof st.catHeaderInputs === 'object') ? st.catHeaderInputs : {},
+    tree: {
+      '1': (Array.isArray(src['1']) ? src['1'] : []).map(cleanNodeForSnapshot).filter(Boolean),
+      '2': (Array.isArray(src['2']) ? src['2'] : []).map(cleanNodeForSnapshot).filter(Boolean),
+      '3': (Array.isArray(src['3']) ? src['3'] : []).map(cleanNodeForSnapshot).filter(Boolean),
+    },
+    // 附加记录只保留名称与金额，文本与时段不进入快照
+    excluded: (Array.isArray(st && st.excluded) ? st.excluded : []).map(r => ({
+      id: String((r && r.id) || ''),
+      symbol: String((r && r.symbol) || ''),
+      amount: String((r && r.amount) || ''),
+    })),
+  };
+}
+function snapshotTotals(data) {
+  const g = Number(data && data.globalTotalForTree) || 0;
+  const out = { '1': 0, '2': 0, '3': 0, all: 0, amount: 0 };
+  for (const c of ['1', '2', '3']) {
+    let sp = 0, amt = 0;
+    const arr = (data && data.tree && data.tree[c]) || [];
+    for (const n of arr) {
+      const slot = n && n.slots && n.slots[0];
+      const raw = slot && slot.pos != null ? String(slot.pos).trim() : '';
+      if (raw === '') continue;
+      const p = Number(raw.replace(/[%￥]/g, ''));
+      if (!Number.isFinite(p) || p < 0) continue;
+      sp = hrRound2(sp + p);
+      amt = hrRound2(amt + hrRound2(g * (p / 100)));
+    }
+    out[c] = sp;
+    out.all = hrRound2(out.all + sp);
+    out.amount = hrRound2(out.amount + amt);
+  }
+  return out;
+}
+function makeHistoryEntry(date, state, source, recovered) {
+  const data = cleanStateForSnapshot(state);
+  return {
+    id: date,
+    date: date,
+    captured_at: new Date().toISOString(),
+    source: source || 'auto',
+    recovered: !!recovered,
+    schema: 1,
+    totals: snapshotTotals(data),
+    data: data,
+  };
+}
+
+async function ghJsonRequest(pathname, options = {}) {
+  const res = await fetch('https://api.github.com' + pathname, {
+    method: options.method || 'GET',
+    headers: {
+      'Authorization': 'Bearer ' + GH_TOKEN,
+      'Accept': 'application/vnd.github+json',
+      'User-Agent': 'portfolio-manager',
+      'Content-Type': 'application/json',
+    },
+    body: options.body,
+  });
+  if (res.status === 404) return { status: 404, notFound: true };
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+  if (!res.ok) throw new Error(body && body.message ? body.message : ('HTTP ' + res.status));
+  return { status: res.status, body: body };
+}
+async function ghReadJsonFile(contentPath) {
+  const r = await ghJsonRequest(`/repos/${GH_REPO}/contents/${contentPath}`);
+  if (r.notFound) return null;
+  const b = r.body || {};
+  const raw = Buffer.from(b.content || '', 'base64').toString('utf8');
+  return { data: raw ? JSON.parse(raw) : null, sha: b.sha || null };
+}
+async function ghWriteJsonFile(contentPath, obj, sha) {
+  const payload = {
+    message: 'history ' + new Date().toISOString(),
+    content: Buffer.from(JSON.stringify(obj), 'utf8').toString('base64'),
+  };
+  if (sha) payload.sha = sha;
+  const r = await ghJsonRequest(`/repos/${GH_REPO}/contents/${contentPath}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+  const c = r.body && r.body.content;
+  return c && c.sha ? c.sha : null;
+}
+async function ghDeleteContentFile(contentPath, sha) {
+  await ghJsonRequest(`/repos/${GH_REPO}/contents/${contentPath}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ message: 'prune history ' + new Date().toISOString(), sha: sha }),
+  });
+}
+
+const histMonthCache = new Map();
+async function readHistoryMonth(month, force) {
+  if (!force && histMonthCache.has(month)) return histMonthCache.get(month);
+  const file = await ghReadJsonFile(HISTORY_DIR + '/' + month + '.json');
+  const entries = Array.isArray(file && file.data) ? file.data.filter(e => e && e.date) : [];
+  entries.sort((a, b) => a.date.localeCompare(b.date));
+  const rec = { entries: entries, sha: file ? file.sha : null };
+  histMonthCache.set(month, rec);
+  return rec;
+}
+async function writeHistoryMonth(month, entries, sha) {
+  entries.sort((a, b) => a.date.localeCompare(b.date));
+  const newSha = await ghWriteJsonFile(HISTORY_DIR + '/' + month + '.json', entries, sha);
+  histMonthCache.set(month, { entries: entries, sha: newSha });
+}
+async function upsertHistoryEntry(entry) {
+  const month = monthOf(entry.date);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const rec = await readHistoryMonth(month, attempt > 0);
+    const list = rec.entries.filter(e => e.date !== entry.date).concat([entry]);
+    try { await writeHistoryMonth(month, list, rec.sha); return; }
+    catch (e) { if (attempt === 1) throw e; }
+  }
+}
+async function findHistoryEntry(date) {
+  const rec = await readHistoryMonth(monthOf(date));
+  return rec.entries.find(e => e.date === date) || null;
+}
+async function readHistoryRange(from, to) {
+  const out = [];
+  let cur = monthOf(from);
+  const end = monthOf(to);
+  let guard = 0;
+  while (cur <= end && guard < 400) {
+    const rec = await readHistoryMonth(cur);
+    for (const e of rec.entries) if (e.date >= from && e.date <= to) out.push(e);
+    cur = nextMonth(cur);
+    guard++;
+  }
+  out.sort((a, b) => a.date.localeCompare(b.date));
+  return out;
+}
+async function readHistoryMeta() {
+  const file = await ghReadJsonFile(HISTORY_META_PATH);
+  return { data: (file && file.data && typeof file.data === 'object') ? file.data : {}, sha: file ? file.sha : null };
+}
+async function updateHistoryMeta(mutator) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const meta = await readHistoryMeta();
+    mutator(meta.data);
+    try { await ghWriteJsonFile(HISTORY_META_PATH, meta.data, meta.sha); return; }
+    catch (e) { if (attempt === 1) throw e; }
+  }
+}
+
+// 连续缺失的日期用上一条仓位数据补齐（每天必须有一个点）
+let lastFillCheckAt = 0;
+async function ensureHistoryFilled() {
+  if (!historyEnabled()) return;
+  if (Date.now() - lastFillCheckAt < 10 * 60 * 1000) return;
+  lastFillCheckAt = Date.now();
+  const yesterday = dateAdd(bjDateStr(), -1);
+  let latest = null;
+  let month = monthOf(yesterday);
+  for (let i = 0; i < 25 && !latest; i++) {
+    const rec = await readHistoryMonth(month);
+    const cands = rec.entries.filter(e => e.date <= yesterday);
+    if (cands.length) latest = cands[cands.length - 1];
+    month = prevMonth(month);
+  }
+  if (!latest || !latest.data) return;
+  const missing = [];
+  let cur = dateAdd(latest.date, 1);
+  while (cur && cur <= yesterday && missing.length < MAX_FILL_DAYS) {
+    missing.push(cur);
+    cur = dateAdd(cur, 1);
+  }
+  if (!missing.length) return;
+  const byMonth = new Map();
+  for (const d of missing) {
+    const m = monthOf(d);
+    if (!byMonth.has(m)) byMonth.set(m, []);
+    byMonth.get(m).push(d);
+  }
+  for (const [m, days] of byMonth) {
+    const rec = await readHistoryMonth(m);
+    const map = new Map(rec.entries.map(e => [e.date, e]));
+    for (const d of days) {
+      map.set(d, {
+        id: d,
+        date: d,
+        captured_at: bjEndOfDay(d),
+        source: 'auto',
+        recovered: true,
+        schema: 1,
+        totals: latest.totals,
+        data: latest.data,
+      });
+    }
+    await writeHistoryMonth(m, Array.from(map.values()), rec.sha);
+  }
+}
+
+// 每天最多记录一次；force 时立即覆盖
+let lastCapture = { date: '', at: 0 };
+async function captureHistoryToday(data, source, force) {
+  if (!historyEnabled() || !data) return null;
+  const date = bjDateStr();
+  const now = Date.now();
+  if (!force && lastCapture.date === date && now - lastCapture.at < 60 * 1000) return null;
+  const entry = makeHistoryEntry(date, data, source, false);
+  await upsertHistoryEntry(entry);
+  lastCapture = { date: date, at: now };
+  maybePruneHistory().catch(() => {});
+  return entry;
+}
+
+// 保留 730 天；更早的月份只保留每月最后一天（每月执行一次）
+let lastPruneDay = '';
+async function maybePruneHistory() {
+  if (!historyEnabled()) return;
+  const today = bjDateStr();
+  if (lastPruneDay === today) return;
+  lastPruneDay = today;
+  const meta = await readHistoryMeta();
+  if (meta.data.last_prune && monthOf(meta.data.last_prune) === monthOf(today)) return;
+  const cutoffMonth = monthOf(dateAdd(today, -HISTORY_RETAIN_DAYS));
+  const listing = await ghJsonRequest(`/repos/${GH_REPO}/contents/${HISTORY_DIR}`);
+  const files = Array.isArray(listing.body) ? listing.body : [];
+  for (const f of files) {
+    const m = /^(\d{4}-\d{2})\.json$/.exec(f.name || '');
+    if (!m || m[1] >= cutoffMonth) continue;
+    const rec = await readHistoryMonth(m[1], true);
+    const kept = rec.entries.filter(e => isMonthEnd(e.date));
+    if (kept.length === rec.entries.length) continue;
+    if (!kept.length) {
+      if (rec.sha) await ghDeleteContentFile(HISTORY_DIR + '/' + f.name, rec.sha);
+      histMonthCache.delete(m[1]);
+    } else {
+      await writeHistoryMonth(m[1], kept, rec.sha);
+    }
+  }
+  await updateHistoryMeta(d => { d.last_prune = today; }).catch(() => {});
+}
+
 // ===== API 路由 =====
 
 // 获取应用版本信息
 app.get('/api/version', (req, res) => {
   res.json({
     success: true,
-    version: '3.0.1',
+    version: '3.0.2',
     cloud_sync: storeBackend() !== 'none',
     sync_backend: storeBackend(),
     sync_mode: 'shared',
@@ -268,6 +580,8 @@ async function handlePortfolioGet(req, res) {
       return res.json({ success: true, data: null, updated_at: null });
     }
 
+    // 打开页面即持续记录/覆盖当天快照（60 秒节流）
+    captureHistoryToday(row.data, 'auto', false).catch(e => console.warn('[history] capture:', e.message));
     res.json({ success: true, data: row.data, updated_at: row.updated_at });
   } catch (e) {
     console.error('[API] GET /api/portfolio 异常:', e.message);
@@ -285,6 +599,8 @@ async function handlePortfolioPost(req, res) {
 
     const saved = await storePut(data);
 
+    // 每次改动都覆盖当天快照（60 秒节流，最后一次打开/改动为准）
+    captureHistoryToday(data, 'auto', false).catch(e => console.warn('[history] capture:', e.message));
     res.json({
       success: true,
       data: saved,
@@ -349,6 +665,133 @@ app.post('/api/portfolio/:device_id', async (req, res) => {
     });
   } catch (e) {
     console.error('[API] POST /api/portfolio/:device_id 异常:', e.message);
+    res.status(500).json({ success: false, error: '服务器错误: ' + e.message });
+  }
+});
+
+// ===== 仓位历史 API =====
+function historyUnavailable(res) {
+  res.status(503).json({ success: false, error: '历史功能需要 GitHub 存储后端' });
+  return false;
+}
+
+app.get('/api/history/undo', async (req, res) => {
+  if (!historyEnabled()) return historyUnavailable(res);
+  try {
+    const meta = await readHistoryMeta();
+    const undo = meta.data && meta.data.undo;
+    if (!undo || !undo.data || Number(undo.expires_at) <= Date.now()) {
+      return res.json({ success: true, undo: null });
+    }
+    res.json({ success: true, undo: undo });
+  } catch (e) {
+    console.error('[API] GET /api/history/undo 异常:', e.message);
+    res.status(500).json({ success: false, error: '服务器错误: ' + e.message });
+  }
+});
+
+// 恢复前保存当前仓位为撤销点（24 小时有效，覆盖旧撤销点）
+app.post('/api/history/undo', async (req, res) => {
+  if (!historyEnabled()) return historyUnavailable(res);
+  try {
+    const state = req.body && req.body.state;
+    if (!state) return res.status(400).json({ success: false, error: '缺少 state' });
+    const cleaned = cleanStateForSnapshot(state);
+    const now = Date.now();
+    const payload = {
+      created_at: new Date(now).toISOString(),
+      expires_at: now + UNDO_TTL_MS,
+      totals: snapshotTotals(cleaned),
+      data: cleaned,
+    };
+    await updateHistoryMeta(d => { d.undo = payload; });
+    res.json({ success: true, expires_at: payload.expires_at, totals: payload.totals });
+  } catch (e) {
+    console.error('[API] POST /api/history/undo 异常:', e.message);
+    res.status(500).json({ success: false, error: '服务器错误: ' + e.message });
+  }
+});
+
+app.delete('/api/history/undo', async (req, res) => {
+  if (!historyEnabled()) return historyUnavailable(res);
+  try {
+    await updateHistoryMeta(d => { d.undo = null; });
+    res.json({ success: true });
+  } catch (e) {
+    console.error('[API] DELETE /api/history/undo 异常:', e.message);
+    res.status(500).json({ success: false, error: '服务器错误: ' + e.message });
+  }
+});
+
+// 手动/页面离开时记录当天快照
+app.post('/api/history/capture', async (req, res) => {
+  if (!historyEnabled()) return historyUnavailable(res);
+  try {
+    let data = req.body && req.body.state;
+    if (!data) {
+      const row = await storeGet();
+      data = row ? row.data : null;
+    }
+    if (!data) return res.status(400).json({ success: false, error: '暂无可记录的仓位数据' });
+    await ensureHistoryFilled().catch(() => {});
+    const entry = await captureHistoryToday(
+      data,
+      (req.body && req.body.source) || 'auto',
+      !!(req.body && req.body.force)
+    );
+    res.json({
+      success: true,
+      throttled: !entry,
+      entry: entry ? { date: entry.date, totals: entry.totals, source: entry.source } : null,
+    });
+  } catch (e) {
+    console.error('[API] POST /api/history/capture 异常:', e.message);
+    res.status(500).json({ success: false, error: '服务器错误: ' + e.message });
+  }
+});
+
+// 历史列表（默认最近 90 天；full=1 返回完整仓位用于按标的绘图）
+app.get('/api/history', async (req, res) => {
+  if (!historyEnabled()) return historyUnavailable(res);
+  try {
+    const today = bjDateStr();
+    let to = parseDateStr(req.query.to) ? String(req.query.to) : today;
+    if (to > today) to = today;
+    let from = parseDateStr(req.query.from) ? String(req.query.from) : dateAdd(to, -89);
+    if (from > to) return res.status(400).json({ success: false, error: 'from 不能晚于 to' });
+    if (from < dateAdd(to, -400)) from = dateAdd(to, -400);
+    const full = req.query.full === '1';
+    await ensureHistoryFilled().catch(() => {});
+    const entries = await readHistoryRange(from, to);
+    res.json({
+      success: true,
+      from: from,
+      to: to,
+      entries: entries.map(e => full ? e : ({
+        date: e.date,
+        captured_at: e.captured_at,
+        source: e.source,
+        recovered: !!e.recovered,
+        totals: e.totals,
+      })),
+    });
+  } catch (e) {
+    console.error('[API] GET /api/history 异常:', e.message);
+    res.status(500).json({ success: false, error: '服务器错误: ' + e.message });
+  }
+});
+
+// 单日完整快照
+app.get('/api/history/:date', async (req, res) => {
+  if (!historyEnabled()) return historyUnavailable(res);
+  try {
+    const date = String(req.params.date || '');
+    if (!parseDateStr(date)) return res.status(400).json({ success: false, error: '日期格式应为 YYYY-MM-DD' });
+    const entry = await findHistoryEntry(date);
+    if (!entry) return res.status(404).json({ success: false, error: '该日无快照' });
+    res.json({ success: true, entry: entry });
+  } catch (e) {
+    console.error('[API] GET /api/history/:date 异常:', e.message);
     res.status(500).json({ success: false, error: '服务器错误: ' + e.message });
   }
 });

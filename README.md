@@ -34,7 +34,7 @@ server/、src/     # 早期 TypeScript / Drizzle 辅助代码，当前运行时�
    - 状态模型：`defaultState()`、`parseStateV5()`、`loadState()`、`saveState()`；
    - `CloudSync` 模块：云端拉取、2 秒防抖上传、离开页面 flush；
    - 业务计算与渲染：短线档位、中线三票制、金额/汇总/饼图、事件委托、PWA 安装引导。
-4. 页面末尾保留版本注释：`<!-- YYYY年M月D日 N -->`（当前为 `<!-- 2026年11月29日 2 -->`）。
+4. 页面末尾保留版本注释：`<!-- YYYY年M月D日 N -->`（当前为 `<!-- 2026年12月1日 1 -->`）。
 
 页面还引用了少量外链脚本（Coze 控制台桥接、`marked`），不影响核心功能。
 
@@ -50,6 +50,7 @@ server/、src/     # 早期 TypeScript / Drizzle 辅助代码，当前运行时�
   - `GET/POST /sb-api/functions/v1/portfolio-api`：同一处理逻辑的兼容路径（前端 `API_BASE` 使用）；
   - `GET /api/portfolio/meta`：仅返回 `updated_at`；
   - `DELETE /api/portfolio`：清空共享行；
+  - 仓位历史（仅 GitHub 后端可用）：`GET /api/history?from=&to=[&full=1]`、`GET /api/history/:date`、`POST /api/history/capture`、`GET/POST/DELETE /api/history/undo`；快照按月分片存于 `history/YYYY-MM.json`，撤销点存在 `history/meta.json`；
   - `GET /api/portfolio/:device_id`、`POST /api/portfolio/:device_id`：兼容旧路径，实际仍读写共享行；
   - 其余 GET 回退到 `index.html`（SPA 路由）。
 - 监听 `DEPLOY_RUN_PORT`（本地默认 5000，线上配置为 8000），绑定 `0.0.0.0`。
@@ -102,6 +103,16 @@ node server.js
 - 页面恢复可见：若距上次本地改动超过 3 秒，自动拉取云端最新数据；3 秒内先不拉取，避免旧数据覆盖尚未上传的编辑。
 - 云端不可用：保留本地保存，状态栏显示离线提示；仍保留“手动同步”按钮用于强制上传/拉取。
 - 共享模式：所有设备读写同一行数据，不是按设备分别存储。
+
+### 仓位历史
+
+- 存储：GitHub 私有仓库后端的 `history/YYYY-MM.json`（按月分片，与 `portfolio.json` 旁路分离）；`history/meta.json` 保存撤销点与清理记录。Supabase 或无云端后端时历史接口返回 503，前端显示“历史功能未启用”。
+- 快照内容：仓位树（标的、仓位、上限、档位、中线投票）、三大类上限、总可用金额、步长、短线档位、子类占比、附加记录（名称 + 金额）；**不存**备注、时段文本、备忘录。
+- 记录时机：打开页面（GET `/api/portfolio`）与每次保存（POST `/api/portfolio`）都会覆盖当天快照（60 秒节流，最后一次为准）；也可点卡片上的“记录今日”强制写入。
+- 补齐：连续缺失的日期用最近一条快照补齐并标记 `recovered`，保证每天一个点；最多补 730 天。
+- 保留：730 天；更早的月份只保留每月最后一天，每月清理一次。
+- 恢复 / 撤销：恢复只写回仓位与上限档位，附加记录、备注、备忘录保持不变；恢复前自动把当前仓位存为撤销点（24 小时有效，覆盖旧撤销点），顶部提示条可一键撤销。
+- 前端：零依赖 SVG 折线图，默认 90 天、分类视图（短线 / 中线 / 长线 / 合计，可逐条开关），可切换标的视图（Top5 + 其他）；按天列表默认显示最近 30 天，支持展开与导出 JSON。
 
 ### 部署
 
