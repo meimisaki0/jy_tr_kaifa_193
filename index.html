@@ -3504,14 +3504,14 @@
             <div class="hist-head">
                 <div class="hist-title">仓位历史 <span class="hist-sub" id="histStatus">加载中…</span></div>
                 <div class="hist-actions">
-                    <div class="hist-seg" id="histRange">
-                        <button type="button" data-hist-range="30">30天</button>
-                        <button type="button" data-hist-range="90" class="on">90天</button>
-                        <button type="button" data-hist-range="365">365天</button>
+                    <div class="hist-seg" id="histGran">
+                        <button type="button" data-hist-gran="week" class="on">周</button>
+                        <button type="button" data-hist-gran="month">月</button>
+                        <button type="button" data-hist-gran="year">年</button>
                     </div>
                     <div class="hist-seg" id="histMode">
                         <button type="button" data-hist-mode="cat" class="on">分类</button>
-                        <button type="button" data-hist-mode="sym">标的</button>
+                        <button type="button" data-hist-mode="big">大类</button>
                     </div>
                     <button type="button" class="btn btn-sm" id="histCaptureBtn">记录今日</button>
                     <button type="button" class="btn btn-sm" id="histExportBtn">导出</button>
@@ -6540,11 +6540,11 @@
         const HistoryUI = (() => {
             const API = "/api/history";
             const CAT_KEYS = ["1", "2", "3", "all"];
-            const CAT_NAME = { "1": "短线", "2": "中线", "3": "长线", all: "合计" };
+            const CAT_NAME = { "1": "短线", "2": "中线", "3": "长线", all: "总仓位" };
             const CAT_COLOR = { "1": "#f59e0b", "2": "#60a5fa", "3": "#a78bfa", all: "#22c55e" };
             const SYM_COLORS = ["#f59e0b", "#60a5fa", "#a78bfa", "#22c55e", "#f472b6", "#7b8ca8"];
             const hiddenSeries = Object.create(null);
-            let range = 90, mode = "cat", entries = [], loadedFull = false;
+            let gran = "week", mode = "cat", entries = [], loadedFull = false;
             let listExpanded = false, loading = false, lastLoadAt = 0;
             let legendSeries = [], pendingRestore = null, bound = false;
 
@@ -6562,15 +6562,6 @@
                 const n = Number(v);
                 if (!Number.isFinite(n)) return "0";
                 return n.toLocaleString("zh-CN", { maximumFractionDigits: 2 });
-            }
-            function todayStr() {
-                const p = toUTC8Parts(new Date());
-                return p.year + "-" + pad2(p.month) + "-" + pad2(p.day);
-            }
-            function dateAddStr(s, n) {
-                const a = String(s).split("-").map(Number);
-                const t = new Date(Date.UTC(a[0], a[1] - 1, a[2]) + n * 86400000);
-                return t.getUTCFullYear() + "-" + pad2(t.getUTCMonth() + 1) + "-" + pad2(t.getUTCDate());
             }
             function dateOrd(s) {
                 const a = String(s).split("-").map(Number);
@@ -6597,10 +6588,8 @@
                 loading = true;
                 setStatus("加载中…");
                 try {
-                    const to = todayStr();
-                    const from = dateAddStr(to, -(range - 1));
-                    const full = mode === "sym";
-                    const r = await api(API + "?from=" + from + "&to=" + to + (full ? "&full=1" : ""));
+                    const full = mode === "big";
+                    const r = await api(API + "?all=1" + (full ? "&full=1" : ""));
                     entries = Array.isArray(r.entries) ? r.entries : [];
                     loadedFull = full;
                     lastLoadAt = Date.now();
@@ -6640,45 +6629,68 @@
                 });
                 return { all: all, amount: amount };
             }
-            function catSeries() {
+            function catSeries(list) {
                 return CAT_KEYS.map(k => ({
                     key: k,
                     label: CAT_NAME[k],
                     color: CAT_COLOR[k],
-                    values: entries.map(e => Number(e.totals && e.totals[k]) || 0)
+                    values: list.map(e => Number(e.totals && e.totals[k]) || 0)
                 }));
             }
-            function symSeries() {
-                const per = entries.map(e => {
-                    const map = new Map();
-                    const tree = (e.data && e.data.tree) || {};
-                    ["1", "2", "3"].forEach(c => (tree[c] || []).forEach(n => {
-                        const sym = String((n && n.symbol) || "").trim();
-                        if (!sym) return;
-                        const slot = n.slots && n.slots[0];
-                        const p = toNum(slot && slot.pos);
-                        if (!Number.isFinite(p) || p < 0) return;
-                        map.set(sym, round2((map.get(sym) || 0) + p));
-                    }));
-                    return map;
-                });
-                const latest = per[per.length - 1] || new Map();
-                const top = Array.from(latest.entries()).sort((a, b) => b[1] - a[1]).slice(0, 5).map(x => x[0]);
-                const list = top.map((sym, i) => ({
-                    key: "s:" + sym,
-                    label: sym,
-                    color: SYM_COLORS[i % SYM_COLORS.length],
-                    values: per.map(m => m.get(sym) || 0)
-                }));
-                const other = per.map(m => {
-                    let s = 0;
-                    m.forEach((v, k) => { if (top.indexOf(k) < 0) s += v; });
-                    return round2(s);
-                });
-                if (other.some(v => v > 0)) {
-                    list.push({ key: "other", label: "其他", color: SYM_COLORS[5], values: other });
+            /* 四个大类：短线第 i 行 + 中线第 i 行（中线父行已汇总其子类），另加总仓位 */
+            function nodePos(n) {
+                const slot = n && n.slots && n.slots[0];
+                const p = toNum(slot && slot.pos);
+                return Number.isFinite(p) && p > 0 ? round2(p) : 0;
+            }
+            function bigClassSeries(list) {
+                const out = [];
+                for (let i = 0; i < 4; i++) {
+                    const meta = (typeof CAT2_ROWS !== "undefined" && CAT2_ROWS[i]) || null;
+                    out.push({
+                        key: "b:" + i,
+                        label: (meta && meta.label) || ("第" + (i + 1) + "行"),
+                        title: "短线第" + (i + 1) + "行 + 中线第" + (i + 1) + "行",
+                        color: SYM_COLORS[i % SYM_COLORS.length],
+                        values: list.map(e => {
+                            const tree = (e.data && e.data.tree) || {};
+                            const row1 = (tree["1"] || [])[i];
+                            const row2 = (tree["2"] || [])[i];
+                            return round2(nodePos(row1) + nodePos(row2));
+                        })
+                    });
                 }
-                return list;
+                out.push({
+                    key: "all",
+                    label: CAT_NAME.all,
+                    color: CAT_COLOR.all,
+                    values: list.map(e => Number(e.totals && e.totals.all) || 0)
+                });
+                return out;
+            }
+            /* 周/月/年：每个周期只保留最后一个有记录的日子 */
+            function periodKey(dateStr, g) {
+                const p = String(dateStr).split("-").map(Number);
+                if (g === "month") return p[0] + "-" + pad2(p[1]);
+                if (g === "year") return String(p[0]);
+                const t = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
+                const dow = (t.getUTCDay() + 6) % 7; // 周一为一周起点
+                return String(Math.floor((t.getTime() - dow * 86400000) / 86400000));
+            }
+            function sampleEntries(list, g) {
+                if (list.length < 2) return list;
+                const out = [];
+                let key = null, prev = null;
+                for (const e of list) {
+                    const k = periodKey(e.date, g);
+                    if (k !== key) {
+                        if (prev) out.push(prev);
+                        key = k;
+                    }
+                    prev = e;
+                }
+                if (prev) out.push(prev);
+                return out;
             }
             function seriesOn(key) { return !hiddenSeries[key]; }
 
@@ -6691,9 +6703,10 @@
                 const emptyEl = $("histEmpty");
                 const tip = $("histTip");
                 if (tip) tip.style.display = "none";
-                legendSeries = mode === "sym" ? symSeries() : catSeries();
+                const view = sampleEntries(entries, gran);
+                legendSeries = mode === "big" ? bigClassSeries(view) : catSeries(view);
                 renderLegend();
-                if (!entries.length) {
+                if (!view.length) {
                     if (emptyEl) { emptyEl.textContent = "暂无历史数据"; emptyEl.style.display = "flex"; }
                     return;
                 }
@@ -6707,8 +6720,9 @@
                 const W = Math.max(240, Math.round(wrap.clientWidth || 320));
                 const H = Math.max(140, Math.round(wrap.clientHeight || 180));
                 const padL = 36, padR = 10, padT = 10, padB = 24;
-                const x0 = dateOrd(entries[0].date), x1 = dateOrd(entries[entries.length - 1].date);
+                const x0 = dateOrd(view[0].date), x1 = dateOrd(view[view.length - 1].date);
                 const spanX = Math.max(1, x1 - x0);
+                const dateLabel = d => spanX > 400 ? String(d).slice(0, 7) : String(d).slice(5);
                 let maxV = 0;
                 shown.forEach(s => s.values.forEach(v => { if (v > maxV) maxV = v; }));
                 const step = maxV <= 50 ? 10 : (maxV <= 100 ? 20 : 50);
@@ -6724,18 +6738,18 @@
                     svg += '<text x="' + (padL - 6) + '" y="' + (Number(y) + 3.5).toFixed(1) + '" text-anchor="end" font-size="9" fill="#7b8ca8">' + v + '%</text>';
                 }
                 // 横轴日期
-                const labelIdx = entries.length > 2 ? [0, Math.floor((entries.length - 1) / 2), entries.length - 1] : [0];
+                const labelIdx = view.length > 2 ? [0, Math.floor((view.length - 1) / 2), view.length - 1] : view.map((e, i) => i);
                 labelIdx.forEach((idx, i) => {
-                    const px = pxOf(entries[idx].date);
+                    const px = pxOf(view[idx].date);
                     const anchor = i === 0 ? "start" : (i === labelIdx.length - 1 ? "end" : "middle");
-                    svg += '<text x="' + px.toFixed(1) + '" y="' + (H - 7) + '" text-anchor="' + anchor + '" font-size="9" fill="#7b8ca8">' + entries[idx].date.slice(5) + '</text>';
+                    svg += '<text x="' + px.toFixed(1) + '" y="' + (H - 7) + '" text-anchor="' + anchor + '" font-size="9" fill="#7b8ca8">' + dateLabel(view[idx].date) + '</text>';
                 });
                 // 折线
                 shown.forEach(s => {
-                    const pts = s.values.map((v, i) => pxOf(entries[i].date).toFixed(1) + "," + pyOf(v).toFixed(1)).join(" ");
+                    const pts = s.values.map((v, i) => pxOf(view[i].date).toFixed(1) + "," + pyOf(v).toFixed(1)).join(" ");
                     svg += '<polyline fill="none" stroke="' + s.color + '" stroke-width="' + (s.key === "all" ? 2.4 : 1.8) + '" stroke-linecap="round" stroke-linejoin="round" points="' + pts + '"/>';
-                    if (entries.length === 1) {
-                        svg += '<circle cx="' + pxOf(entries[0].date).toFixed(1) + '" cy="' + pyOf(s.values[0]).toFixed(1) + '" r="3" fill="' + s.color + '"/>';
+                    if (view.length === 1) {
+                        svg += '<circle cx="' + pxOf(view[0].date).toFixed(1) + '" cy="' + pyOf(s.values[0]).toFixed(1) + '" r="3" fill="' + s.color + '"/>';
                     }
                 });
                 svg += '</svg>';
@@ -6748,13 +6762,13 @@
                         const sx = rect.width ? (W / rect.width) : 1;
                         const x = (ev.clientX - rect.left) * sx;
                         let best = 0, bestD = Infinity;
-                        for (let i = 0; i < entries.length; i++) {
-                            const d = Math.abs(pxOf(entries[i].date) - x);
+                        for (let i = 0; i < view.length; i++) {
+                            const d = Math.abs(pxOf(view[i].date) - x);
                             if (d < bestD) { bestD = d; best = i; }
                         }
-                        const e = entries[best];
+                        const e = view[best];
                         const lines = shown.map(s => '<span style="color:' + s.color + '">●</span> ' + esc(s.label) + " " + fmtPct(s.values[best]) + "%");
-                        tip.innerHTML = "<b>" + esc(e.date.slice(5)) + "</b><br>" + lines.join("<br>");
+                        tip.innerHTML = "<b>" + esc(e.date) + "</b><br>" + lines.join("<br>");
                         tip.style.display = "block";
                         const tw = tip.offsetWidth || 96;
                         const left = Math.max(2, Math.min(x / sx + 10, rect.width - tw - 2));
@@ -6768,7 +6782,7 @@
                 const box = $("histLegend");
                 if (!box) return;
                 box.innerHTML = legendSeries.map(s =>
-                    '<button type="button" data-hist-key="' + esc(s.key) + '" class="' + (seriesOn(s.key) ? "on" : "") + '"><i style="background:' + s.color + '"></i>' + esc(s.label) + "</button>"
+                    '<button type="button" data-hist-key="' + esc(s.key) + '" title="' + esc(s.title || s.label) + '" class="' + (seriesOn(s.key) ? "on" : "") + '"><i style="background:' + s.color + '"></i>' + esc(s.label) + "</button>"
                 ).join("");
             }
 
@@ -6916,7 +6930,7 @@
                 const p = toUTC8Parts(new Date());
                 const payload = {
                     exported_at: new Date().toISOString(),
-                    range_days: range,
+                    granularity: gran,
                     entries: entries
                 };
                 const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
@@ -6934,23 +6948,24 @@
             function bind() {
                 if (bound) return;
                 bound = true;
-                const rangeBox = $("histRange");
-                if (rangeBox) rangeBox.addEventListener("click", ev => {
-                    const btn = ev.target.closest("[data-hist-range]");
+                const granBox = $("histGran");
+                if (granBox) granBox.addEventListener("click", ev => {
+                    const btn = ev.target.closest("[data-hist-gran]");
                     if (!btn) return;
-                    range = Number(btn.getAttribute("data-hist-range")) || 90;
-                    rangeBox.querySelectorAll("button").forEach(b => b.classList.toggle("on", b === btn));
-                    load();
+                    gran = btn.getAttribute("data-hist-gran") || "week";
+                    granBox.querySelectorAll("button").forEach(b => b.classList.toggle("on", b === btn));
+                    renderChart();
                 });
                 const modeBox = $("histMode");
                 if (modeBox) modeBox.addEventListener("click", ev => {
                     const btn = ev.target.closest("[data-hist-mode]");
                     if (!btn) return;
-                    const next = btn.getAttribute("data-hist-mode") === "sym" ? "sym" : "cat";
+                    const next = btn.getAttribute("data-hist-mode") === "big" ? "big" : "cat";
                     modeBox.querySelectorAll("button").forEach(b => b.classList.toggle("on", b === btn));
-                    if (next === mode && loadedFull === (next === "sym")) { renderChart(); return; }
+                    if (next === mode) { renderChart(); return; }
                     mode = next;
-                    load();
+                    if (mode === "big" && !loadedFull) { load(); return; }
+                    renderChart();
                 });
                 const legend = $("histLegend");
                 if (legend) legend.addEventListener("click", ev => {
@@ -7692,4 +7707,4 @@
 
 
 </html>
-<!-- 2026年12月1日 1 -->
+<!-- 2026年12月1日 2 -->

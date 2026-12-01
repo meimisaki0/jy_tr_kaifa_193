@@ -440,19 +440,36 @@ async function findHistoryEntry(date) {
   const rec = await readHistoryMonth(monthOf(date));
   return rec.entries.find(e => e.date === date) || null;
 }
-async function readHistoryRange(from, to) {
+async function readHistoryRange(from, to, knownMonths) {
   const out = [];
+  const known = Array.isArray(knownMonths) ? new Set(knownMonths) : null;
   let cur = monthOf(from);
   const end = monthOf(to);
   let guard = 0;
   while (cur <= end && guard < 400) {
-    const rec = await readHistoryMonth(cur);
-    for (const e of rec.entries) if (e.date >= from && e.date <= to) out.push(e);
+    if (!known || known.has(cur)) {
+      const rec = await readHistoryMonth(cur);
+      for (const e of rec.entries) if (e.date >= from && e.date <= to) out.push(e);
+    }
     cur = nextMonth(cur);
     guard++;
   }
   out.sort((a, b) => a.date.localeCompare(b.date));
   return out;
+}
+
+// 列出已有历史月份（用于“全部历史”视图，避免逐月探测不存在的文件）
+let histMonthListCache = { at: 0, months: [] };
+async function listHistoryMonths() {
+  if (Date.now() - histMonthListCache.at < 5 * 60 * 1000 && histMonthListCache.months.length) return histMonthListCache.months;
+  const r = await ghJsonRequest(`/repos/${GH_REPO}/contents/${HISTORY_DIR}`);
+  const files = Array.isArray(r.body) ? r.body : [];
+  const months = files
+    .map(f => { const m = /^(\d{4}-\d{2})\.json$/.exec((f && f.name) || ''); return m ? m[1] : null; })
+    .filter(Boolean)
+    .sort();
+  histMonthListCache = { at: Date.now(), months };
+  return months;
 }
 async function readHistoryMeta() {
   const file = await ghReadJsonFile(HISTORY_META_PATH);
@@ -750,19 +767,28 @@ app.post('/api/history/capture', async (req, res) => {
   }
 });
 
-// 历史列表（默认最近 90 天；full=1 返回完整仓位用于按标的绘图）
+// 历史列表（默认最近 90 天；full=1 返回完整仓位用于按大类绘图；all=1 返回全部历史）
 app.get('/api/history', async (req, res) => {
   if (!historyEnabled()) return historyUnavailable(res);
   try {
     const today = bjDateStr();
     let to = parseDateStr(req.query.to) ? String(req.query.to) : today;
     if (to > today) to = today;
-    let from = parseDateStr(req.query.from) ? String(req.query.from) : dateAdd(to, -89);
-    if (from > to) return res.status(400).json({ success: false, error: 'from 不能晚于 to' });
-    if (from < dateAdd(to, -400)) from = dateAdd(to, -400);
+    const all = req.query.all === '1';
+    let from;
+    let knownMonths = null;
+    if (all) {
+      knownMonths = await listHistoryMonths().catch(() => []);
+      from = knownMonths.length ? knownMonths[0] + '-01' : dateAdd(to, -89);
+      if (from > to) from = dateAdd(to, -89);
+    } else {
+      from = parseDateStr(req.query.from) ? String(req.query.from) : dateAdd(to, -89);
+      if (from > to) return res.status(400).json({ success: false, error: 'from 不能晚于 to' });
+      if (from < dateAdd(to, -HISTORY_RETAIN_DAYS)) from = dateAdd(to, -HISTORY_RETAIN_DAYS);
+    }
     const full = req.query.full === '1';
     await ensureHistoryFilled().catch(() => {});
-    const entries = await readHistoryRange(from, to);
+    const entries = await readHistoryRange(from, to, knownMonths);
     res.json({
       success: true,
       from: from,
