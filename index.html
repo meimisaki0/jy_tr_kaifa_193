@@ -3505,7 +3505,8 @@
                 <div class="hist-title">仓位历史 <span class="hist-sub" id="histStatus">加载中…</span></div>
                 <div class="hist-actions">
                     <div class="hist-seg" id="histGran">
-                        <button type="button" data-hist-gran="week" class="on">周</button>
+                        <button type="button" data-hist-gran="day" class="on">日</button>
+                        <button type="button" data-hist-gran="week">周</button>
                         <button type="button" data-hist-gran="month">月</button>
                         <button type="button" data-hist-gran="year">年</button>
                     </div>
@@ -6544,7 +6545,7 @@
             const CAT_COLOR = { "1": "#f59e0b", "2": "#60a5fa", "3": "#a78bfa", all: "#22c55e" };
             const SYM_COLORS = ["#f59e0b", "#60a5fa", "#a78bfa", "#22c55e", "#f472b6", "#7b8ca8"];
             const hiddenSeries = Object.create(null);
-            let gran = "week", mode = "cat", entries = [], loadedFull = false;
+            let gran = "day", mode = "cat", entries = [], loadedFull = false;
             let listExpanded = false, loading = false, lastLoadAt = 0;
             let legendSeries = [], pendingRestore = null, bound = false;
 
@@ -6668,9 +6669,10 @@
                 });
                 return out;
             }
-            /* 周/月/年：每个周期只保留最后一个有记录的日子 */
+            /* 日：逐日保留；周/月/年：每个周期只保留最后一个有记录的日子 */
             function periodKey(dateStr, g) {
                 const p = String(dateStr).split("-").map(Number);
+                if (g === "day") return String(dateStr);
                 if (g === "month") return p[0] + "-" + pad2(p[1]);
                 if (g === "year") return String(p[0]);
                 const t = new Date(Date.UTC(p[0], p[1] - 1, p[2]));
@@ -6678,6 +6680,7 @@
                 return String(Math.floor((t.getTime() - dow * 86400000) / 86400000));
             }
             function sampleEntries(list, g) {
+                if (g === "day") return list;
                 if (list.length < 2) return list;
                 const out = [];
                 let key = null, prev = null;
@@ -7707,4 +7710,4 @@
 
 
 </html>
-<!-- 2026年12月1日 2 -->
+<!-- 2026年12月1日 3 -->
