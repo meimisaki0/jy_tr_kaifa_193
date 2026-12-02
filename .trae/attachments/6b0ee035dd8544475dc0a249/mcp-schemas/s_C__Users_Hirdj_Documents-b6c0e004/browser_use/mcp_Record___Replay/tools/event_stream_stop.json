@@ -1,0 +1,23 @@
+{
+  "name": "event_stream_stop",
+  "description": "Stop native recording and flush events.jsonl, suppressed.jsonl, session.json, and the optional AX snapshots.jsonl sidecar. If no recording is active, returns a finalized result without artifact paths; call event_stream_status and check lastSession.",
+  "arguments": {
+    "type": "object",
+    "properties": {
+      "reason": {
+        "type": "string",
+        "default": "user_stopped"
+      },
+      "traceId": {
+        "type": "string"
+      },
+      "source": {
+        "type": "string",
+        "default": "agent_tool"
+      },
+      "expectedSessionId": {
+        "type": "string"
+      }
+    }
+  }
+}
