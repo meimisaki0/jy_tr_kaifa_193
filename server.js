@@ -139,7 +139,7 @@ async function upsertSharedRow(data) {
 // 未配置 Supabase 时，用私有仓库中的单个 JSON 文件存放共享仓位数据
 // 私有仓库访问凭证由部署运行时环境变量提供（变量名避开平台保留的 TOKEN 关键字校验）
 const GH_TOKEN = process.env.PORTFOLIO_GH_AUTH;
-const GH_REPO = process.env.PORTFOLIO_GH_REPO || 'meimisaki0/jy_tr_shengchan_191_data';
+const GH_REPO = process.env.PORTFOLIO_GH_REPO || 'meimisaki0/jy_tr_shengchan_159_data';
 const GH_PATH = process.env.PORTFOLIO_GH_PATH || 'portfolio.json';
 
 function githubConfigured() {
@@ -192,10 +192,41 @@ async function ghWriteFile(payload) {
   });
 }
 
+// ===== 第三备用后端：上游同步服务 =====
+// 未配置 Supabase / GitHub 凭证时，把仓位与历史读写转发到已配置好的同款服务
+// 由部署运行时变量 PORTFOLIO_SYNC_UPSTREAM 指定（如已有在线站点的地址）
+const UPSTREAM_BASE = String(process.env.PORTFOLIO_SYNC_UPSTREAM || '').trim().replace(/\/+$/, '');
+
+function upstreamConfigured() {
+  return /^https?:\/\//.test(UPSTREAM_BASE);
+}
+
+async function upstreamRequest(pathname, options = {}) {
+  const res = await fetch(UPSTREAM_BASE + pathname, {
+    method: options.method || 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+    body: options.body,
+  });
+
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = text; }
+
+  if (!res.ok) {
+    const msg = body && body.error ? body.error : ('HTTP ' + res.status);
+    throw new Error(msg);
+  }
+  return body;
+}
+
 // 当前生效的存储后端
 function storeBackend() {
   if (supabaseConfigured()) return 'supabase';
   if (githubConfigured()) return 'github';
+  if (upstreamConfigured()) return 'upstream';
   return 'none';
 }
 
@@ -209,6 +240,10 @@ async function storeGet() {
   if (backend === 'github') {
     const file = await ghReadFile();
     return file.data ? { data: file.data, updated_at: file.updated_at } : null;
+  }
+  if (backend === 'upstream') {
+    const body = await upstreamRequest('/api/portfolio');
+    return body && body.data ? { data: body.data, updated_at: body.updated_at || null } : null;
   }
   throw new Error('云端存储未配置');
 }
@@ -226,6 +261,13 @@ async function storePut(data) {
     await ghWriteFile({ data: data, updated_at: updatedAt });
     return { id: null, data_key: SHARED_DATA_KEY, updated_at: updatedAt };
   }
+  if (backend === 'upstream') {
+    const result = await upstreamRequest('/api/portfolio', {
+      method: 'POST',
+      body: JSON.stringify({ data: data }),
+    });
+    return (result && result.data) || { id: null, data_key: SHARED_DATA_KEY, updated_at: null };
+  }
   throw new Error('云端存储未配置');
 }
 
@@ -242,10 +284,17 @@ async function storeDelete() {
     await ghWriteFile({ data: null, updated_at: null });
     return;
   }
+  if (backend === 'upstream') {
+    await upstreamRequest('/api/portfolio', { method: 'DELETE' });
+    return;
+  }
   throw new Error('云端存储未配置');
 }
 
-// ===== 仓位历史（旁路存储：history/YYYY-MM.json） =====
+// ===== 仓位历史 =====
+// 存储按当前云端后端自动选择：
+// - Supabase：复用 portfolio_snapshots 表，data_key 形如 hist:YYYY-MM-DD（元数据 hist:__meta__）
+// - GitHub：旁路文件 history/YYYY-MM.json + history/meta.json
 // 快照只保留仓位口径字段：标的、仓位、上限、档位、三大类上限、总金额、步长、子类占比、附加记录名称/金额
 // 备注、时段、备忘录不进入快照
 const HISTORY_DIR = 'history';
@@ -254,8 +303,18 @@ const HISTORY_RETAIN_DAYS = 730;
 const UNDO_TTL_MS = 24 * 3600 * 1000;
 const MAX_FILL_DAYS = 730;
 const BJ_OFFSET_MS = 8 * 3600 * 1000;
+const HIST_KEY_PREFIX = 'hist:';
+const HIST_META_KEY = 'hist:__meta__';
+const HIST_TABLE_API = '/rest/v1/portfolio_snapshots';
 
-function historyEnabled() { return githubConfigured(); }
+function histKey(date) { return HIST_KEY_PREFIX + date; }
+function historyBackend() {
+  if (supabaseConfigured()) return 'supabase';
+  if (githubConfigured()) return 'github';
+  if (upstreamConfigured()) return 'upstream';
+  return null;
+}
+function historyEnabled() { return historyBackend() !== null; }
 function hrRound2(n) { return Math.round((Number(n) + Number.EPSILON) * 100) / 100; }
 function bjDateStr(input) {
   const ms = input instanceof Date ? input.getTime() : (input == null ? Date.now() : Number(input));
@@ -413,22 +472,81 @@ async function ghDeleteContentFile(contentPath, sha) {
 }
 
 const histMonthCache = new Map();
+
+// ===== Supabase 历史行读写（复用 portfolio_snapshots 表） =====
+async function sbHistSelect(query) {
+  return sbRequest(HIST_TABLE_API + '?' + query);
+}
+async function sbHistUpsert(rows) {
+  if (!rows.length) return;
+  await sbRequest(HIST_TABLE_API + '?on_conflict=data_key', {
+    method: 'POST',
+    headers: { 'Prefer': 'resolution=merge-duplicates,return=minimal' },
+    body: JSON.stringify(rows),
+  });
+}
+async function sbHistDeleteMonth(month) {
+  await sbRequest(
+    HIST_TABLE_API + '?data_key=gte.' + histKey(month + '-01') + '&data_key=lt.' + histKey(nextMonth(month) + '-01'),
+    { method: 'DELETE' }
+  );
+}
+function histMonthKey(month) { return histKey(month + '-01'); }
+function histMonthUpper(month) { return histKey(nextMonth(month) + '-01'); }
+
 async function readHistoryMonth(month, force) {
   if (!force && histMonthCache.has(month)) return histMonthCache.get(month);
-  const file = await ghReadJsonFile(HISTORY_DIR + '/' + month + '.json');
-  const entries = Array.isArray(file && file.data) ? file.data.filter(e => e && e.date) : [];
+  let entries = [];
+  let sha = null;
+  if (historyBackend() === 'supabase') {
+    const rows = await sbHistSelect(
+      'select=data_key,data&data_key=gte.' + histMonthKey(month) + '&data_key=lt.' + histMonthUpper(month) + '&order=data_key.asc'
+    );
+    entries = (Array.isArray(rows) ? rows : []).map(r => r && r.data).filter(e => e && e.date);
+  } else {
+    const file = await ghReadJsonFile(HISTORY_DIR + '/' + month + '.json');
+    entries = Array.isArray(file && file.data) ? file.data.filter(e => e && e.date) : [];
+    sha = file ? file.sha : null;
+  }
   entries.sort((a, b) => a.date.localeCompare(b.date));
-  const rec = { entries: entries, sha: file ? file.sha : null };
+  const rec = { entries: entries, sha: sha };
   histMonthCache.set(month, rec);
   return rec;
 }
 async function writeHistoryMonth(month, entries, sha) {
   entries.sort((a, b) => a.date.localeCompare(b.date));
+  if (historyBackend() === 'supabase') {
+    // 先用最新数据判断是否有被移除的日期，有则整月重建，避免残留旧行
+    const prev = await readHistoryMonth(month, true);
+    const nextDates = new Set(entries.map(e => e.date));
+    if (prev.entries.some(e => !nextDates.has(e.date))) await sbHistDeleteMonth(month);
+    await sbHistUpsert(entries.map(e => ({
+      data_key: histKey(e.date),
+      data: e,
+      updated_at: new Date().toISOString(),
+    })));
+    histMonthCache.set(month, { entries: entries, sha: null });
+    return;
+  }
   const newSha = await ghWriteJsonFile(HISTORY_DIR + '/' + month + '.json', entries, sha);
   histMonthCache.set(month, { entries: entries, sha: newSha });
 }
 async function upsertHistoryEntry(entry) {
   const month = monthOf(entry.date);
+  if (historyBackend() === 'supabase') {
+    await sbHistUpsert([{
+      data_key: histKey(entry.date),
+      data: entry,
+      updated_at: new Date().toISOString(),
+    }]);
+    const rec = histMonthCache.get(month);
+    if (rec) {
+      const list = rec.entries.filter(e => e.date !== entry.date).concat([entry]);
+      list.sort((a, b) => a.date.localeCompare(b.date));
+      histMonthCache.set(month, { entries: list, sha: null });
+    }
+    return;
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     const rec = await readHistoryMonth(month, attempt > 0);
     const list = rec.entries.filter(e => e.date !== entry.date).concat([entry]);
@@ -437,10 +555,23 @@ async function upsertHistoryEntry(entry) {
   }
 }
 async function findHistoryEntry(date) {
+  if (historyBackend() === 'supabase') {
+    const rows = await sbHistSelect('select=data&data_key=eq.' + histKey(date) + '&limit=1');
+    const row = Array.isArray(rows) ? rows[0] : null;
+    return row && row.data ? row.data : null;
+  }
   const rec = await readHistoryMonth(monthOf(date));
   return rec.entries.find(e => e.date === date) || null;
 }
 async function readHistoryRange(from, to, knownMonths) {
+  if (historyBackend() === 'supabase') {
+    const rows = await sbHistSelect(
+      'select=data&data_key=gte.' + histKey(from) + '&data_key=lte.' + histKey(to) + '&order=data_key.asc&limit=2000'
+    );
+    const out = (Array.isArray(rows) ? rows : []).map(r => r && r.data).filter(e => e && e.date && e.date >= from && e.date <= to);
+    out.sort((a, b) => a.date.localeCompare(b.date));
+    return out;
+  }
   const out = [];
   const known = Array.isArray(knownMonths) ? new Set(knownMonths) : null;
   let cur = monthOf(from);
@@ -462,20 +593,59 @@ async function readHistoryRange(from, to, knownMonths) {
 let histMonthListCache = { at: 0, months: [] };
 async function listHistoryMonths() {
   if (Date.now() - histMonthListCache.at < 5 * 60 * 1000 && histMonthListCache.months.length) return histMonthListCache.months;
-  const r = await ghJsonRequest(`/repos/${GH_REPO}/contents/${HISTORY_DIR}`);
-  const files = Array.isArray(r.body) ? r.body : [];
-  const months = files
-    .map(f => { const m = /^(\d{4}-\d{2})\.json$/.exec((f && f.name) || ''); return m ? m[1] : null; })
-    .filter(Boolean)
-    .sort();
-  histMonthListCache = { at: Date.now(), months };
+  let months = [];
+  if (historyBackend() === 'supabase') {
+    const rows = await sbHistSelect('select=data_key&data_key=like.' + HIST_KEY_PREFIX + '2*&order=data_key.asc&limit=2000');
+    const set = new Set();
+    (Array.isArray(rows) ? rows : []).forEach(r => {
+      const key = String((r && r.data_key) || '');
+      const m = /^hist:(\d{4}-\d{2})-\d{2}$/.exec(key);
+      if (m) set.add(m[1]);
+    });
+    months = Array.from(set).sort();
+  } else {
+    const r = await ghJsonRequest(`/repos/${GH_REPO}/contents/${HISTORY_DIR}`);
+    const files = Array.isArray(r.body) ? r.body : [];
+    months = files
+      .map(f => { const m = /^(\d{4}-\d{2})\.json$/.exec((f && f.name) || ''); return m ? m[1] : null; })
+      .filter(Boolean)
+      .sort();
+  }
+  histMonthListCache = { at: Date.now(), months: months };
   return months;
 }
+async function deleteHistoryMonth(month) {
+  if (historyBackend() === 'supabase') {
+    await sbHistDeleteMonth(month);
+    histMonthCache.delete(month);
+    return;
+  }
+  const rec = await readHistoryMonth(month, true);
+  if (rec.sha) await ghDeleteContentFile(HISTORY_DIR + '/' + month + '.json', rec.sha);
+  histMonthCache.delete(month);
+}
 async function readHistoryMeta() {
+  if (historyBackend() === 'supabase') {
+    const rows = await sbHistSelect('select=data&data_key=eq.' + HIST_META_KEY + '&limit=1');
+    const row = Array.isArray(rows) ? rows[0] : null;
+    const data = row && row.data && typeof row.data === 'object' ? row.data : {};
+    return { data: data, sha: null };
+  }
   const file = await ghReadJsonFile(HISTORY_META_PATH);
   return { data: (file && file.data && typeof file.data === 'object') ? file.data : {}, sha: file ? file.sha : null };
 }
 async function updateHistoryMeta(mutator) {
+  if (historyBackend() === 'supabase') {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const meta = await readHistoryMeta();
+      mutator(meta.data);
+      try {
+        await sbHistUpsert([{ data_key: HIST_META_KEY, data: meta.data, updated_at: new Date().toISOString() }]);
+        return;
+      } catch (e) { if (attempt === 1) throw e; }
+    }
+    return;
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     const meta = await readHistoryMeta();
     mutator(meta.data);
@@ -488,6 +658,7 @@ async function updateHistoryMeta(mutator) {
 let lastFillCheckAt = 0;
 async function ensureHistoryFilled() {
   if (!historyEnabled()) return;
+  if (historyBackend() === 'upstream') return;
   if (Date.now() - lastFillCheckAt < 10 * 60 * 1000) return;
   lastFillCheckAt = Date.now();
   const yesterday = dateAdd(bjDateStr(), -1);
@@ -536,6 +707,7 @@ async function ensureHistoryFilled() {
 let lastCapture = { date: '', at: 0 };
 async function captureHistoryToday(data, source, force) {
   if (!historyEnabled() || !data) return null;
+  if (historyBackend() === 'upstream') return null;
   const date = bjDateStr();
   const now = Date.now();
   if (!force && lastCapture.date === date && now - lastCapture.at < 60 * 1000) return null;
@@ -550,27 +722,26 @@ async function captureHistoryToday(data, source, force) {
 let lastPruneDay = '';
 async function maybePruneHistory() {
   if (!historyEnabled()) return;
+  if (historyBackend() === 'upstream') return;
   const today = bjDateStr();
   if (lastPruneDay === today) return;
   lastPruneDay = today;
   const meta = await readHistoryMeta();
   if (meta.data.last_prune && monthOf(meta.data.last_prune) === monthOf(today)) return;
   const cutoffMonth = monthOf(dateAdd(today, -HISTORY_RETAIN_DAYS));
-  const listing = await ghJsonRequest(`/repos/${GH_REPO}/contents/${HISTORY_DIR}`);
-  const files = Array.isArray(listing.body) ? listing.body : [];
-  for (const f of files) {
-    const m = /^(\d{4}-\d{2})\.json$/.exec(f.name || '');
-    if (!m || m[1] >= cutoffMonth) continue;
-    const rec = await readHistoryMonth(m[1], true);
+  const months = await listHistoryMonths();
+  for (const m of months) {
+    if (m >= cutoffMonth) continue;
+    const rec = await readHistoryMonth(m, true);
     const kept = rec.entries.filter(e => isMonthEnd(e.date));
     if (kept.length === rec.entries.length) continue;
     if (!kept.length) {
-      if (rec.sha) await ghDeleteContentFile(HISTORY_DIR + '/' + f.name, rec.sha);
-      histMonthCache.delete(m[1]);
+      await deleteHistoryMonth(m);
     } else {
-      await writeHistoryMonth(m[1], kept, rec.sha);
+      await writeHistoryMonth(m, kept, rec.sha);
     }
   }
+  histMonthListCache = { at: 0, months: [] };
   await updateHistoryMeta(d => { d.last_prune = today; }).catch(() => {});
 }
 
@@ -583,6 +754,8 @@ app.get('/api/version', (req, res) => {
     version: '3.0.2',
     cloud_sync: storeBackend() !== 'none',
     sync_backend: storeBackend(),
+    history_enabled: historyEnabled(),
+    history_backend: historyBackend() || 'none',
     sync_mode: 'shared',
     timestamp: Date.now(),
   });
@@ -688,9 +861,24 @@ app.post('/api/portfolio/:device_id', async (req, res) => {
 
 // ===== 仓位历史 API =====
 function historyUnavailable(res) {
-  res.status(503).json({ success: false, error: '历史功能需要 GitHub 存储后端' });
+  res.status(503).json({ success: false, error: '历史功能需要 Supabase、GitHub 或上游同步服务后端' });
   return false;
 }
+
+// 上游后端：历史接口统一转发到上游服务
+app.use('/api/history', async (req, res, next) => {
+  if (historyBackend() !== 'upstream') return next();
+  try {
+    const body = await upstreamRequest(req.originalUrl, {
+      method: req.method,
+      body: req.method === 'GET' || req.method === 'HEAD' ? undefined : JSON.stringify(req.body || {}),
+    });
+    res.json(body);
+  } catch (e) {
+    console.error('[API] 历史代理异常:', e.message);
+    res.status(502).json({ success: false, error: '上游同步服务不可用: ' + e.message });
+  }
+});
 
 app.get('/api/history/undo', async (req, res) => {
   if (!historyEnabled()) return historyUnavailable(res);

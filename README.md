@@ -2,7 +2,7 @@
 
 移动优先的短线 / 中线 / 长线仓位管理工具：按评级与档位计算仓位、校验各类上限、自动折算金额，并通过本地存储 + 云端共享实现多设备同步（Supabase PostgREST 或 GitHub 私有仓库后端），支持 PWA 安装。
 
-- 线上地址：<https://37lnqhcjyj06f6nb25h.traesite.cn/>
+- 线上地址：<https://37n3pr3duvg7c6xygry.traesite.cn/>
 - 运行形态：单页应用（`index.html` 单文件）+ Node.js FunctionWeb（`server.js` 提供静态托管与云端 API）
 - 技术栈：原生 HTML / CSS / JavaScript（无前端构建）、Express 5、Supabase PostgREST / GitHub Contents API、Service Worker
 
@@ -82,11 +82,12 @@ node server.js
 | `COZE_SUPABASE_ANON_KEY` | Supabase 匿名密钥 |
 | `COZE_SUPABASE_SERVICE_ROLE_KEY` | 服务端密钥，存在时优先使用 |
 | `PORTFOLIO_GH_AUTH` | 私有数据仓库的访问凭证（备用后端使用；变量名不能用 `TOKEN`，否则平台部署配置校验会拒绝） |
-| `PORTFOLIO_GH_REPO` | 数据仓库 `owner/name`，默认 `meimisaki0/jy_tr_shengchan_191_data` |
+| `PORTFOLIO_GH_REPO` | 数据仓库 `owner/name`，默认 `meimisaki0/jy_tr_shengchan_159_data` |
 | `PORTFOLIO_GH_PATH` | 数据文件路径，默认 `portfolio.json` |
+| `PORTFOLIO_SYNC_UPSTREAM` | 上游同步服务地址（第三后端）；未配置 Supabase / GitHub 凭证时，仓位与历史读写转发到该同款服务的 `/api/portfolio`、`/api/history` |
 | `DEPLOY_RUN_PORT` | 服务监听端口；本地默认 5000，线上为 8000 |
 
-`server.js` 启动时会依次尝试：已有环境变量 → `dotenv` → `coze_workload_identity` 读取项目环境变量。存储后端优先级为 Supabase → GitHub 私有仓库 → 无；都不可用时应用仍可运行，但云端同步关闭（`/api/version` 中 `cloud_sync=false`）。当前线上使用 GitHub 私有仓库后端（`sync_backend: "github"`）。
+`server.js` 启动时会依次尝试：已有环境变量 → `dotenv` → `coze_workload_identity` 读取项目环境变量。存储后端优先级为 Supabase → GitHub 私有仓库 → 上游同步服务 → 无；都不可用时应用仍可运行，但云端同步关闭（`/api/version` 中 `cloud_sync=false`）。当前新线上站点使用上游同步服务后端（`sync_backend: "upstream"`，上游为旧站点）。
 
 ### 登录与权限
 
@@ -116,10 +117,11 @@ node server.js
 
 ### 部署
 
-- 目标站点：<https://37lnqhcjyj06f6nb25h.traesite.cn/>（Site ID `37lnqhcjyj06f6nb25h`，名称 `jy_tr_shengchan_191`；2026-11-24 旧站点 `37lgm74jo9fy2ekatws` 已失效返回 404，重建站点后恢复）。
+- 生产环境：<https://159shengchan.traesite.cn/>（Site ID `37n3pr3duvg7c6xygry`，名称 `仓位管理器`，所有人可见；源码 `jy_tr_shengchan_159`；后端 `upstream` → 旧站点 <https://37lnqhcjyj06f6nb25h.traesite.cn/> → GitHub 仓库 `meimisaki0/jy_tr_shengchan_159_data`）。
+- 开发环境：<https://kaifa159.traesite.cn/>（Site ID `37n3wgfdncr4zc7tt9x`，名称 `仓位管理器（开发环境）`，所有人可见；源码 `jy_tr_kaifa_159`；后端 `github` 直连 GitHub 仓库 `meimisaki0/jy_tr_kaifa_159_data`，与生产环境数据完全隔离）。
 - 类型：FunctionWeb（Node 20）；构建安装生产依赖，将 `server.js`、`index.html`、`manifest.webmanifest`、`sw.js`、`icons/` 与 `node_modules` 放入 `dist/`；启动 `node server.js`，端口 8000（`run.sh` 内设置 `DEPLOY_RUN_PORT=8000`）。
-- 运行时需配置云端存储凭证：Supabase 的 `COZE_SUPABASE_URL` + `COZE_SUPABASE_ANON_KEY`/`COZE_SUPABASE_SERVICE_ROLE_KEY`，或 GitHub 私有仓库后端的 `PORTFOLIO_GH_AUTH`（+ 可选 `PORTFOLIO_GH_REPO`、`PORTFOLIO_GH_PATH`）。都未配置时 `/api/version` 返回 `cloud_sync: false`，应用降级为纯本地存储。
-- 代码发布后需单独部署；部署完成应校验线上 `index.html` 哈希与部署源一致，并检查 `/api/version`。
+- 运行时云端存储：优先 Supabase 的 `COZE_SUPABASE_URL` + `COZE_SUPABASE_ANON_KEY`/`COZE_SUPABASE_SERVICE_ROLE_KEY`，其次是 GitHub 私有仓库后端的 `PORTFOLIO_GH_AUTH`（+ 可选 `PORTFOLIO_GH_REPO`、`PORTFOLIO_GH_PATH`），再次是上游同步服务 `PORTFOLIO_SYNC_UPSTREAM`。都未配置时 `/api/version` 返回 `cloud_sync: false`，应用降级为纯本地存储。
+- 代码发布后需单独部署；部署完成应校验线上 `index.html` 哈希与部署源一致，并检查 `/api/version`、`/api/portfolio`、`/api/history`。
 
 ## 数据与业务规则
 

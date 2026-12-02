@@ -3515,7 +3515,6 @@
                         <button type="button" data-hist-mode="big">大类</button>
                     </div>
                     <button type="button" class="btn btn-sm" id="histCaptureBtn">记录今日</button>
-                    <button type="button" class="btn btn-sm" id="histExportBtn">导出</button>
                 </div>
             </div>
             <div class="hist-chart-wrap" id="histChartWrap">
@@ -3610,7 +3609,7 @@
         <!-- 导入导出 -->
         <div class="card" id="ioPanel" data-cursor-element-id="cursor-el-496">
             <div class="io-row" data-cursor-element-id="cursor-el-498">
-                <button type="button" class="btn btn-sm" id="btnExport" title="导出"
+                <button type="button" class="btn btn-sm" id="btnExport" title="导出当前仓位、备注与历史仓位"
                     data-cursor-element-id="cursor-el-499">导出</button>
                 <button type="button" class="btn btn-sm" id="btnImport" title="从文件导入"
                     data-cursor-element-id="cursor-el-500">从文件导入</button>
@@ -3620,7 +3619,7 @@
                     data-cursor-element-id="cursor-el-502">
             </div>
             <textarea id="ioJsonTa" class="io-ta" spellcheck="false" autocomplete="off"
-                placeholder="粘贴 JSON 文本后点击「从文本框导入」，或点击「导出」将当前数据写入此处" data-cursor-element-id="cursor-el-503"></textarea>
+                placeholder="粘贴 JSON 文本后点击「从文本框导入」" data-cursor-element-id="cursor-el-503"></textarea>
             <p class="hint" data-cursor-element-id="cursor-el-504">导入会覆盖全部数据，请先导出备份。选中仓位输入框时可用鼠标滚轮微调仓位。</p>
         </div>
 
@@ -6514,19 +6513,56 @@
             refreshAllRowSchedules();
         }
 
-        /* ---- 导入导出 ---- */
-        function exportFile() {
+        /* ---- 导出：当前仓位 + 备注 + 历史仓位 ---- */
+        async function exportAllData() {
+            let historyEntries = null;
+            try {
+                const res = await fetch("/api/history?all=1&full=1", { cache: "no-store" });
+                const body = await res.json();
+                if (res.ok && Array.isArray(body.entries)) historyEntries = body.entries;
+            } catch (e) {
+                console.warn("[history] 导出历史失败:", e.message);
+            }
             syncLimitsFromDom();
-            const text = JSON.stringify(state, null, 2);
-            document.getElementById("ioJsonTa").value = text;
+            const pad = n => String(n).padStart(2, "0"), p = toUTC8Parts(new Date());
+            // state 置于顶层，保留原有导入兼容性；history 为完整历史快照
+            const payload = Object.assign({}, state, {
+                exported_at: new Date().toISOString(),
+                history: historyEntries || []
+            });
+            const text = JSON.stringify(payload, null, 2);
+            // 同时显示到文本框，便于直接复制或再次导入
+            const ta = document.getElementById("ioJsonTa");
+            if (ta) ta.value = text;
+            // 写入剪切板：https 环境用 Clipboard API，失败时回退到文本框选中复制
+            try {
+                if (!(navigator.clipboard && navigator.clipboard.writeText)) throw new Error("clipboard api unavailable");
+                await navigator.clipboard.writeText(text);
+            } catch (e) {
+                try {
+                    if (ta) {
+                        ta.focus({ preventScroll: true });
+                        ta.select();
+                        document.execCommand("copy");
+                        ta.setSelectionRange(0, 0);
+                    }
+                } catch (e2) {
+                    console.warn("[export] 复制失败:", e2.message);
+                }
+            }
             const blob = new Blob([text], { type: "application/json;charset=utf-8" });
             const url = URL.createObjectURL(blob);
             const a = document.createElement("a");
-            const pad = n => String(n).padStart(2, "0"), p = toUTC8Parts(new Date());
-            a.href = url; a.download = "trading_tree_" + p.year + pad(p.month) + pad(p.day) + "_" + pad(p.hours) + pad(p.mins) + ".json";
-            document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
+            a.href = url;
+            a.download = "position_export_" + p.year + pad(p.month) + pad(p.day) + "_" + pad(p.hours) + pad(p.mins) + ".json";
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            URL.revokeObjectURL(url);
             saveState(state);
         }
+
+        /* ---- 导入 ---- */
         function importFile(text) {
             const obj = JSON.parse(text);
             let next = null;
@@ -6610,11 +6646,8 @@
                 }
             }
             function setActionsEnabled(on) {
-                ["histCaptureBtn", "histExportBtn"].forEach(id => {
-                    const btn = $(id);
-                    if (!btn) return;
-                    btn.disabled = !on || (id === "histCaptureBtn" && !canEdit());
-                });
+                const cap = $("histCaptureBtn");
+                if (cap) cap.disabled = !on || !canEdit();
                 document.querySelectorAll("[data-hist-restore]").forEach(btn => {
                     btn.disabled = !on || !canEdit() || navigator.onLine === false;
                 });
@@ -6929,24 +6962,6 @@
                     setStatus(e.status === 503 ? "历史功能未启用" : "记录失败");
                 }
             }
-            function exportHistory() {
-                const p = toUTC8Parts(new Date());
-                const payload = {
-                    exported_at: new Date().toISOString(),
-                    granularity: gran,
-                    entries: entries
-                };
-                const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
-                const url = URL.createObjectURL(blob);
-                const a = document.createElement("a");
-                a.href = url;
-                a.download = "position_history_" + p.year + pad2(p.month) + pad2(p.day) + ".json";
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                URL.revokeObjectURL(url);
-            }
-
             /* ---- 事件绑定 ---- */
             function bind() {
                 if (bound) return;
@@ -6991,8 +7006,6 @@
                 });
                 const cap = $("histCaptureBtn");
                 if (cap) cap.addEventListener("click", captureToday);
-                const exp = $("histExportBtn");
-                if (exp) exp.addEventListener("click", exportHistory);
                 const cancel = $("histModalCancel");
                 if (cancel) cancel.addEventListener("click", closeModal);
                 const ok = $("histModalOk");
@@ -7078,7 +7091,7 @@
                 if (inp) { inp.scrollIntoView({ block: "nearest" }); inp.focus({ preventScroll: true }); }
             });
 
-            document.getElementById("btnExport").addEventListener("click", exportFile);
+            document.getElementById("btnExport").addEventListener("click", exportAllData);
 
             const fin = document.getElementById("fileImp");
             document.getElementById("btnImport").addEventListener("click", () => { fin.click(); });
@@ -7710,4 +7723,4 @@
 
 
 </html>
-<!-- 2026年12月1日 3 -->
+<!-- 2026年12月1日 6 -->
