@@ -3662,6 +3662,10 @@
         // 云端 API 基础地址（通过 sb-api 同源代理访问 Edge Function）
         const API_BASE = (window.MEOO_CONFIG && window.MEOO_CONFIG.meoo_app_access_url || window.location.origin) + '/sb-api/functions/v1/portfolio-api';
 
+        /* 导入后保护窗口：期间忽略云端回拉，避免旧云端快照覆盖刚导入的数据 */
+        let cloudApplyBlockedUntil = 0;
+        const CLOUD_IMPORT_GUARD_MS = 30000;
+
         /* ---- 云端同步模块 ---- */
         const CloudSync = (() => {
             let syncTimer = null;
@@ -3958,6 +3962,7 @@
 
             // 从云端拉取最新数据并应用（用于页面获得焦点时自动同步）
             async function pullAndApply() {
+                if (Date.now() < cloudApplyBlockedUntil) return false;
                 try {
                     const cloudData = await download();
                     if (cloudData && typeof cloudData === 'object') {
@@ -4465,12 +4470,17 @@
             try {
                 const cloudData = await CloudSync.init();
                 if (cloudData && typeof cloudData === 'object') {
-                    // 云端数据优先：如果云端有数据，用云端数据覆盖本地
-                    const parsed = parseStateV5(cloudData);
-                    if (parsed) {
-                        state = parsed;
-                        saveState(state);
-                        if (typeof renderAll === 'function') renderAll();
+                    // 导入后保护期：忽略可能早于导入发出的云端旧快照，改为把本地导入结果推到云端
+                    if (Date.now() < cloudApplyBlockedUntil) {
+                        CloudSync.forceSync(state);
+                    } else {
+                        // 云端数据优先：如果云端有数据，用云端数据覆盖本地
+                        const parsed = parseStateV5(cloudData);
+                        if (parsed) {
+                            state = parsed;
+                            saveState(state);
+                            if (typeof renderAll === 'function') renderAll();
+                        }
                     }
                 }
             } catch (e) {
@@ -6565,12 +6575,26 @@
         /* ---- 导入 ---- */
         function importFile(text) {
             const obj = JSON.parse(text);
-            let next = null;
-            if (obj.version >= 5 && obj.tree) next = parseStateV5(obj);
-            else if (obj.tree) next = parseStateV5(obj);
-            else next = parseStateV5(obj);
-            if (!next) throw new Error("无法识别");
-            state = next; saveState(state); applyLimitsToDom(); renderAll();
+            // 兼容三种来源：当前仓位导出（顶层 tree）、历史导出（entries 数组）、单日快照（data.tree）
+            let src = null;
+            if (obj && obj.tree) {
+                src = obj;
+            } else if (obj && Array.isArray(obj.entries)) {
+                const snaps = obj.entries.filter(e => e && e.data && e.data.tree);
+                if (!snaps.length) throw new Error("历史导出中没有可恢复的完整快照");
+                snaps.sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+                src = snaps[0].data;
+            } else if (obj && obj.data && obj.data.tree) {
+                src = obj.data;
+            }
+            if (!src) throw new Error("无法识别：不是仓位导出或历史快照");
+            state = parseStateV5(src);
+            lastLocalChangeAt = Date.now();
+            // 本次导入以本地为准：短时间忽略云端回拉，并立即上传，防止旧云端数据覆盖
+            cloudApplyBlockedUntil = Date.now() + CLOUD_IMPORT_GUARD_MS;
+            saveState(state);
+            applyLimitsToDom(); renderAll();
+            CloudSync.forceSync(state);
         }
 
         /* ---- 仓位历史（快照列表 + 折线图 + 恢复/撤销） ---- */
@@ -7723,4 +7747,4 @@
 
 
 </html>
-<!-- 2026年12月1日 6 -->
+<!-- 2026年12月2日 1 -->
