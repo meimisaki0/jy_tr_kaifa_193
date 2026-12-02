@@ -2,7 +2,7 @@
 
 移动优先的短线 / 中线 / 长线仓位管理工具：按评级与档位计算仓位、校验各类上限、自动折算金额，并通过本地存储 + 云端共享实现多设备同步（Supabase PostgREST 或 GitHub 私有仓库后端），支持 PWA 安装。
 
-- 线上地址：<https://37n3pr3duvg7c6xygry.traesite.cn/>
+- 线上地址：<https://193shengchan.traesite.cn/>
 - 运行形态：单页应用（`index.html` 单文件）+ Node.js FunctionWeb（`server.js` 提供静态托管与云端 API）
 - 技术栈：原生 HTML / CSS / JavaScript（无前端构建）、Express 5、Supabase PostgREST / GitHub Contents API、Service Worker
 
@@ -82,7 +82,7 @@ node server.js
 | `COZE_SUPABASE_ANON_KEY` | Supabase 匿名密钥 |
 | `COZE_SUPABASE_SERVICE_ROLE_KEY` | 服务端密钥，存在时优先使用 |
 | `PORTFOLIO_GH_AUTH` | 私有数据仓库的访问凭证（备用后端使用；变量名不能用 `TOKEN`，否则平台部署配置校验会拒绝） |
-| `PORTFOLIO_GH_REPO` | 数据仓库 `owner/name`，默认 `meimisaki0/jy_tr_shengchan_159_data` |
+| `PORTFOLIO_GH_REPO` | 数据仓库 `owner/name`，默认 `meimisaki0/jy_tr_shengchan_193_data` |
 | `PORTFOLIO_GH_PATH` | 数据文件路径，默认 `portfolio.json` |
 | `PORTFOLIO_SYNC_UPSTREAM` | 上游同步服务地址（第三后端）；未配置 Supabase / GitHub 凭证时，仓位与历史读写转发到该同款服务的 `/api/portfolio`、`/api/history` |
 | `DEPLOY_RUN_PORT` | 服务监听端口；本地默认 5000，线上为 8000 |
@@ -117,11 +117,10 @@ node server.js
 
 ### 部署
 
-- 生产环境：<https://159shengchan.traesite.cn/>（Site ID `37n3pr3duvg7c6xygry`，名称 `仓位管理器`，所有人可见；源码 `jy_tr_shengchan_159`；后端 `upstream` → 旧站点 <https://37lnqhcjyj06f6nb25h.traesite.cn/> → GitHub 仓库 `meimisaki0/jy_tr_shengchan_159_data`）。
-- 开发环境：<https://kaifa159.traesite.cn/>（Site ID `37n3wgfdncr4zc7tt9x`，名称 `仓位管理器（开发环境）`，所有人可见；源码 `jy_tr_kaifa_159`；后端 `github` 直连 GitHub 仓库 `meimisaki0/jy_tr_kaifa_159_data`，与生产环境数据完全隔离）。
-- 类型：FunctionWeb（Node 20）；构建安装生产依赖，将 `server.js`、`index.html`、`manifest.webmanifest`、`sw.js`、`icons/` 与 `node_modules` 放入 `dist/`；启动 `node server.js`，端口 8000（`run.sh` 内设置 `DEPLOY_RUN_PORT=8000`）。
-- 运行时云端存储：优先 Supabase 的 `COZE_SUPABASE_URL` + `COZE_SUPABASE_ANON_KEY`/`COZE_SUPABASE_SERVICE_ROLE_KEY`，其次是 GitHub 私有仓库后端的 `PORTFOLIO_GH_AUTH`（+ 可选 `PORTFOLIO_GH_REPO`、`PORTFOLIO_GH_PATH`），再次是上游同步服务 `PORTFOLIO_SYNC_UPSTREAM`。都未配置时 `/api/version` 返回 `cloud_sync: false`，应用降级为纯本地存储。
-- 代码发布后需单独部署；部署完成应校验线上 `index.html` 哈希与部署源一致，并检查 `/api/version`、`/api/portfolio`、`/api/history`。
+- 当前目标站点：<https://193shengchan.traesite.cn/>（Site ID `37n4iijoavs5skook81`，名称 `仓位管理器`，所有人可见；云端同步与历史仓位后端均为 `github`，私有数据仓库 `meimisaki0/jy_tr_shengchan_193_data`，`/api/version` 返回 `sync_backend: github`、`history_backend: github`、`sync_mode: shared`）。
+- 类型：FunctionWeb（Node 20）；构建安装生产依赖，将 `server.js`、`index.html`、`manifest.webmanifest`、`sw.js`、`icons/` 与 `node_modules` 放入 `dist/`；`run.sh` 执行 `node server.js`，`execution-config.json` 中 `runtime.port = 5000`（`server.js` 监听 `DEPLOY_RUN_PORT || 5000`，绑定 `0.0.0.0`）。
+- 运行时云端存储：优先 Supabase 的 `COZE_SUPABASE_URL` + `COZE_SUPABASE_ANON_KEY`/`COZE_SUPABASE_SERVICE_ROLE_KEY`，其次是 GitHub 私有仓库后端的 `PORTFOLIO_GH_AUTH`（+ 可选 `PORTFOLIO_GH_REPO`、`PORTFOLIO_GH_PATH`），再次是上游同步服务 `PORTFOLIO_SYNC_UPSTREAM`。都未配置时 `/api/version` 返回 `cloud_sync: false`，应用降级为纯本地存储。**当前线上通过 `execution-config.json` 的 `runtime.environment` 注入 GitHub 三件套（`PORTFOLIO_GH_AUTH` 从本机 `git credential fill` 读取，绝不写入仓库或打印明文）。**
+- 代码发布后需单独部署；部署完成应校验首页 200、`/api/version`（`cloud_sync=true`、`sync_backend=github`）、`/api/portfolio`，并提醒用户 Ctrl+F5 强刷。
 
 ## 数据与业务规则
 
@@ -206,3 +205,66 @@ node server.js
 8. **缓存版本**：`sw.js` 的 `CACHE_NAME` 同步递增（当前 `pos-mgr-v22`），否则用户可能继续用旧缓存。
 9. **提交与部署**：改动完成提交并推送 `origin/main`；随后部署到目标站点，校验线上 `index.html` SHA256 与部署源一致、`/api/version` 正常，再向用户报告实际结果，不伪造部署状态。
 10. **只读契约**：不要绕过 `window.__APP_READONLY` 的 guest 只读限制，也不要在日志或文档中输出登录口令/密钥。
+
+## 修改功能后的标准工作流程（每次必执行）
+
+用户每次说“改功能”或“改完重新部署”，都按下面两步走；改完**必须部署**，不允许只改本地不发布。
+
+### 一、改代码
+
+1. 先读 `index.html` / `server.js` 相关代码，定位改动点，不要凭记忆改。
+2. 遵守单文件约束：前端逻辑、样式、模板都在 `index.html`，在原处改，不拆分、不引入构建。
+3. 新增 state 字段必须**成对**处理：`defaultState()` 与 `parseStateV5()` 都要加，否则刷新回弹。
+4. 改完做语法自检：抽取脚本 `node --check` 或 `new Function` 编译通过；检查 `<style>` 花括号配平。
+5. 更新 `index.html` **最后一行**版本注释 `<!-- YYYY年M月D日 N -->`：同日递增（1、2、3…），跨天从 1 开始。这一行是每次修改的唯一版本标记，必须在提交前写好。
+6. 若改动了会被缓存的静态资源，同步递增 `sw.js` 的 `CACHE_NAME`（当前 `pos-mgr-v22`）。
+7. 本地验证：`node server.js` 启动，确认改动生效、无报错。
+
+### 二、部署（固定目标，不变）
+
+- 目标站点：`https://193shengchan.traesite.cn`（Site ID `37n4iijoavs5skook81`，公开）。
+- 区域设置：`$env:TRAE_REGION="cn"`（不设会导致部署 API 返回 HTML、解析失败）。
+- CLI：`C:\Users\Hirdj\.trae-cn\plugins\trae-remote-official\deployment\0.0.43\skills\deployment\bin\win32-x64\trae-deploy.exe`。
+
+步骤（代码改完、写好版本注释后，按顺序执行；缺一不可）：
+
+1. **自动测试 · 本地阶段**：
+   - 抽取改动脚本 `node --check` 或 `new Function` 编译通过；检查 `<style>` 花括号配平。
+   - `node server.js` 本地启动，`GET /` 返回 200；`GET /api/version` 返回 `cloud_sync=true`。
+   - 改动涉及的接口/交互在浏览器中点验一遍，确认无报错、行为符合预期。
+2. **提交代码**（每次修改必提交，不允许只改不提交）：
+   - `git status` + `git diff --stat` 确认变更范围。
+   - **先确认 `origin` 指向源码仓库，而不是数据仓库 `jy_tr_shengchan_193_data`**：`git remote -v`；若指向错误，先 `git remote set-url origin <源码仓库地址>` 再推，避免把源码推进仓位数据存储。
+   - 显式 `git add` 本次改动的文件（不夹带无关产物 / 临时目录）→ `git commit`（提交信息写清改了什么）→ `git push origin main`。
+3. 校验站点：`sites get` 确认 `serving_status=1`、当前部署 `status=9`；`deployments list` 过滤 `building/deploying/pending-build`，**无进行中部署**才继续（有则先等它完成，不并发）。
+4. 建临时源目录 `%TEMP%\trae-deploy-<guid>`，拷入：`index.html`、`server.js`、`package.json`、`package-lock.json`、`manifest.webmanifest`、`sw.js`、`icons/`。
+5. 写入三个文件（均为 UTF-8 **无 BOM、LF 换行**，POSIX 环境会拒绝带 BOM/CRLF 的脚本）：
+   - `build.sh`：`npm ci` → `npm prune --omit=dev` → 把 `run.sh`、`package.json`、`package-lock.json`、`server.js`、`index.html`、`manifest.webmanifest`、`sw.js`、`icons/`、`node_modules` 拷进 `dist/`，`chmod 755 dist/run.sh`。
+   - `run.sh`：`exec node server.js`。
+   - `execution-config.json`：`runtime.port = 5000`；`runtime.environment` 注入三件套——`PORTFOLIO_GH_AUTH`（从 `git credential fill` 读取，**绝不打印明文**）、`PORTFOLIO_GH_REPO = meimisaki0/jy_tr_shengchan_193_data`、`PORTFOLIO_GH_PATH = portfolio.json`。
+6. 创建部署：`deployments create --site-id 37n4iijoavs5skook81 --type function-web --source-dir <tmp> --execution-config <tmp>\execution-config.json --app-tags 123,234`。**stdout 重定向到临时文件**，只解析 `deployment_id`，避免令牌随输出泄漏；解析完立即删除该文件。
+7. 等待：`deployments wait --deployment-id <id> --timeout-seconds 300`，再 `deployments get` 确认 `status=9`、`deploy_target_release.release_status=1`、`failure` 为空。
+8. 失败处理：状态不对 / 执行器报“暂时不可达”→ 轻量重试**一次**；仍失败就报告具体阻塞点，不重复循环、不伪造成功。
+9. **自动测试 · 线上阶段**：首页 `GET /` 返回 200；`GET /api/version` 确认 `cloud_sync=true`、`sync_backend=github`、`history_enabled=true`；`GET /api/portfolio` 正常；改动涉及的页面交互在浏览器中点验通过。
+10. 清理临时目录。
+11. 对话总结见下「四、对话总结」。
+
+### 三、不变项（每次都保持）
+
+- 站点 ID / 域名 / 公开可见性不变。
+- 云同步后端始终是 GitHub 私有仓库 `meimisaki0/jy_tr_shengchan_193_data`（`portfolio.json` + `history/`），凭证只通过运行时环境变量注入，**不写入仓库、不打印**。
+- 不改 `server.js` 的监听逻辑，端口在 `execution-config.json` 固定 5000。
+- 不绕过 guest 只读，不在日志/文档中输出登录口令或密钥。
+
+### 四、对话总结（每次改完必须输出）
+
+每次修改 + 部署完成后，在对话里向用户汇报，**必须包含**以下四块，缺一不可：
+
+1. **修改内容**：本次改了哪些文件、改了什么功能 / 行为（逐条列清）。
+2. **测试结果**：本地阶段测试 + 线上阶段测试的结论（通过 / 失败；若失败写明失败点与原因）。
+3. **部署信息**：可分享链接 `https://193shengchan.traesite.cn` + 部署 ID + 部署状态。
+4. 若改动了前端，提醒用户 **Ctrl+F5 强刷**。
+
+不伪造部署状态、不伪造测试通过；测试或部署失败就如实报告，并给出明确的下一步动作。
+
+> 本工作流程即「改代码 → 写版本注释 → 自动测试（本地）→ 自动提交 → 自动部署 → 自动测试（线上）→ 对话总结」的完整闭环，每次修改功能都走全流程，不跳步。
