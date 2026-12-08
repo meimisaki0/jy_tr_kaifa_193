@@ -7290,57 +7290,59 @@
             const short = layers.short || [];
             const totals = nx.layer_totals || {};
             const lines = [];
+            const row = (k, v) => "| " + k + " | " + (v == null ? "" : v) + " |";
+            const section = k => "| **" + k + "** |  |";
+            const blank = () => "|  |  |";
 
-            lines.push("期末日期次日: " + (nx.date || "—"));
-            lines.push("");
-            lines.push("长线（底仓，" + base.length + " 个）");
+            lines.push(row("期末日期次日", nx.date || "—"));
+            lines.push("| --- | --- |");
+            lines.push(blank());
+            lines.push(section("长线（底仓，" + base.length + " 个）"));
             base.forEach(it => {
                 let note = "";
                 if (!it.enabled) {
                     note = "（" + (String(it.rule || "").indexOf("MA32") >= 0 ? "MA32 关闭，清仓" : "未启用") + "）";
                 }
-                lines.push("长线-" + it.alias + " " + it.code + ": " + s8Pct(it.weight) + note);
+                lines.push(row("长线-" + it.alias + " " + it.code, s8Pct(it.weight) + note));
             });
-            lines.push("长线小计: " + s8Pct(totals.base));
-            lines.push("");
-            lines.push("补仓层（0~45%）");
+            lines.push(row("长线小计", s8Pct(totals.base)));
+            lines.push(section("补仓层（0~45%）"));
             sweep.forEach(it => {
                 const note = it.enabled ? "（gate 开启）" : "（gate 关闭：收盘 < EMA8 且 < EMA13）";
-                lines.push("补仓-" + it.alias + " " + it.code + ": " + s8Pct(it.weight) + note);
+                lines.push(row("补仓-" + it.alias + " " + it.code, s8Pct(it.weight) + note));
             });
-            lines.push("补仓小计: " + s8Pct(totals.sweep));
-            lines.push("");
+            lines.push(row("补仓小计", s8Pct(totals.sweep)));
 
             const baseCodes = [];
             base.forEach(it => { if (baseCodes.indexOf(it.code) < 0) baseCodes.push(it.code); });
             sweep.forEach(it => { if (baseCodes.indexOf(it.code) < 0) baseCodes.push(it.code); });
             baseCodes.forEach(code => {
                 const item = base.filter(x => x.code === code)[0] || sweep.filter(x => x.code === code)[0] || {};
-                lines.push("长线-" + item.alias + " " + code + "共计: " + s8Pct(s8Sum(base, code) + s8Sum(sweep, code)));
+                lines.push(row("长线-" + item.alias + " " + code + "共计", s8Pct(s8Sum(base, code) + s8Sum(sweep, code))));
             });
-            lines.push("长线共计: " + s8Pct((Number(totals.base) || 0) + (Number(totals.sweep) || 0)));
-            lines.push("");
+            lines.push(row("长线共计", s8Pct((Number(totals.base) || 0) + (Number(totals.sweep) || 0))));
+            lines.push(blank());
 
-            lines.push("中线（周线 MACD，" + mid.length + " 池）");
+            lines.push(section("中线（周线 MACD，" + mid.length + " 池）"));
             mid.forEach(it => {
                 const state = Number(it.state) || 0;
                 const note = state > 0
                     ? "（额度 " + s8PctTrim(it.quota) + " × state " + s8PctTrim(state) + "）"
                     : "（选中，state " + s8PctTrim(state) + "）";
-                lines.push("中线-" + it.pool + "池 " + it.alias + " " + it.code + ": " + s8Pct(it.weight) + note);
+                lines.push(row("中线-" + it.pool + "池 " + it.alias + " " + it.code, s8Pct(it.weight) + note));
             });
-            lines.push("中线小计: " + s8Pct(totals.mid));
-            lines.push("");
+            lines.push(row("中线小计", s8Pct(totals.mid)));
+            lines.push(blank());
 
-            lines.push("短线（日线 MACD，" + short.length + " 池）");
+            lines.push(section("短线（日线 MACD，" + short.length + " 池）"));
             short.forEach(it => {
-                lines.push("短线-" + it.pool + "池 " + it.alias + " " + it.code + ": " + s8Pct(it.weight)
-                    + "（state " + s8PctTrim(it.state) + "）");
+                lines.push(row("短线-" + it.pool + "池 " + it.alias + " " + it.code,
+                    s8Pct(it.weight) + "（state " + s8PctTrim(it.state) + "）"));
             });
-            lines.push("短线小计: " + s8Pct(totals.short));
-            lines.push("");
+            lines.push(row("短线小计", s8Pct(totals.short)));
+            lines.push(blank());
 
-            lines.push("按标的合并");
+            lines.push(section("按标的合并"));
             const codes = [];
             mid.forEach(it => { if (codes.indexOf(it.code) < 0) codes.push(it.code); });
             short.forEach(it => { if (codes.indexOf(it.code) < 0) codes.push(it.code); });
@@ -7355,11 +7357,10 @@
                 if (m + s > 0) note = "（中线" + s8PctCompact(m) + " + 短线" + s8PctCompact(s) + "）";
                 else if (b > 0 && w === 0) note = "（仅底仓，无补仓）";
                 else if (b > 0 && w > 0) note = "（底仓" + s8PctCompact(b) + " + 补仓" + s8PctCompact(w) + "）";
-                lines.push((meta.alias || "") + " " + code + ": " + s8Pct(total) + note);
+                lines.push(row((meta.alias || "") + " " + code, s8Pct(total) + note));
             });
-            lines.push("");
-            lines.push("次日总仓位: " + s8Pct(nx.total_position));
-            lines.push("现金: " + s8Pct(nx.cash));
+            lines.push(row("**次日总仓位**", "**" + s8Pct(nx.total_position) + "**"));
+            lines.push(row("现金", s8Pct(nx.cash)));
             return lines.join("\n");
         }
         function setS8Status(text) {
@@ -8096,4 +8097,4 @@
 
 
 </html>
-<!-- 2026年12月8日 1 -->
+<!-- 2026年12月8日 2 -->
