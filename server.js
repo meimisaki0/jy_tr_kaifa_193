@@ -139,7 +139,7 @@ async function upsertSharedRow(data) {
 // 未配置 Supabase 时，用私有仓库中的单个 JSON 文件存放共享仓位数据
 // 私有仓库访问凭证由部署运行时环境变量提供（变量名避开平台保留的 TOKEN 关键字校验）
 const GH_TOKEN = process.env.PORTFOLIO_GH_AUTH;
-const GH_REPO = process.env.PORTFOLIO_GH_REPO || 'meimisaki0/jy_tr_shengchan_159_data';
+const GH_REPO = process.env.PORTFOLIO_GH_REPO || 'meimisaki0/jy_tr_shengchan_193_data';
 const GH_PATH = process.env.PORTFOLIO_GH_PATH || 'portfolio.json';
 
 function githubConfigured() {
@@ -393,7 +393,14 @@ function cleanStateForSnapshot(st) {
 }
 function snapshotTotals(data) {
   const g = Number(data && data.globalTotalForTree) || 0;
-  const out = { '1': 0, '2': 0, '3': 0, all: 0, amount: 0 };
+  const out = { '1': 0, '2': 0, '3': 0, all: 0, amount: 0, nkoa: [0, 0, 0, 0] };
+  const rowPos = n => {
+    const slot = n && n.slots && n.slots[0];
+    const raw = slot && slot.pos != null ? String(slot.pos).trim() : '';
+    if (raw === '') return 0;
+    const p = Number(raw.replace(/[%￥]/g, ''));
+    return Number.isFinite(p) && p > 0 ? p : 0;
+  };
   for (const c of ['1', '2', '3']) {
     let sp = 0, amt = 0;
     const arr = (data && data.tree && data.tree[c]) || [];
@@ -409,6 +416,13 @@ function snapshotTotals(data) {
     out[c] = sp;
     out.all = hrRound2(out.all + sp);
     out.amount = hrRound2(out.amount + amt);
+  }
+  // 大类 n/k/o/a：n = 短线第 1 行 + 中线第 1 大类 + 长线总量；k/o/a = 短线第 i 行 + 中线第 i 大类
+  for (let i = 0; i < 4; i++) {
+    const r1 = ((data && data.tree && data.tree['1']) || [])[i];
+    const r2 = ((data && data.tree && data.tree['2']) || [])[i];
+    const base = hrRound2(rowPos(r1) + rowPos(r2));
+    out.nkoa[i] = i === 0 ? hrRound2(base + out['3']) : base;
   }
   return out;
 }
@@ -986,7 +1000,9 @@ app.get('/api/history', async (req, res) => {
         captured_at: e.captured_at,
         source: e.source,
         recovered: !!e.recovered,
-        totals: e.totals,
+        totals: e.data
+          ? Object.assign({}, e.totals, { nkoa: snapshotTotals(e.data).nkoa })
+          : e.totals,
       })),
     });
   } catch (e) {

@@ -251,9 +251,10 @@
 
         .si-formula-items {
             display: flex;
-            gap: 2em;
+            gap: 2px 2em;
             /* 或者你想要的任意间距 */
             flex-wrap: wrap;
+            line-height: 1.25;
         }
 
         .si-viz-row {
@@ -1341,6 +1342,23 @@
             resize: vertical;
         }
 
+        .s8-ta {
+            width: 100%;
+            min-height: 360px;
+            margin-top: 6px;
+            padding: 8px;
+            border-radius: var(--radius-sm);
+            border: 1px solid var(--bd);
+            background: #0a1020;
+            color: var(--txt);
+            font-size: 11px;
+            line-height: 1.55;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            white-space: pre-wrap;
+            word-break: break-all;
+            resize: vertical;
+        }
+
         .visually-hidden {
             position: absolute;
             width: 1px;
@@ -2418,8 +2436,9 @@
         .hist-row-main { flex: 1; min-width: 0; }
         .hist-date { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
         .hist-src { font-size: 10px; font-weight: 400; color: var(--muted); border: 1px solid var(--bd); border-radius: 6px; padding: 0 5px; }
-        .hist-vals { font-size: 11px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
+        .hist-vals { font-size: 11px; color: var(--muted); display: flex; gap: 8px; flex-wrap: nowrap; white-space: nowrap; margin-top: 2px; }
         .hist-vals b { color: var(--green); font-size: 12px; }
+        .hist-sep { color: var(--muted); padding: 0 2px; }
         .hist-restore { flex: none; border: 1px solid var(--bd-hi); background: rgba(59, 130, 246, .14); color: var(--accent2); border-radius: 8px; font-size: 11px; padding: 5px 10px; cursor: pointer; }
         .hist-restore:disabled { opacity: .4; }
         .hist-modal { position: fixed; inset: 0; background: rgba(3, 8, 18, .66); display: none; align-items: flex-end; justify-content: center; z-index: 80; padding: 0 8px calc(8px + var(--safe-b)); }
@@ -2815,6 +2834,8 @@
                 <span class="cat-name" data-cursor-element-id="cursor-el-143">中线</span>
                 <span class="limit-wrap">上限 <input type="number" class="inp inp-lim mono" id="lim-2" step="0.01" min="0"
                         max="1000"> %</span>
+                <button type="button" class="btn btn-sm" id="cat2ZeroToggle"
+                    title="隐藏/显示仓位为 0 的标的">隐藏0仓</button>
                 <div class="cat-bar" id="catBar-2">
                     <div class="si-bar-fill bar-mid" style="width:0%;"></div>
                 </div>
@@ -2822,6 +2843,7 @@
                         data-cursor-element-id="cursor-el-147">0</strong> %　金额小计：<strong class="hl-num"
                         data-cursor-element-id="cursor-el-148">0</strong> ￥</div>
                 <div class="sum-inputs" id="sum-2-inputs" data-cat-header-inputs="2">
+                    <!-- 中线评级输入已停用：4 组标的/方向
                     <div class="sum-input-pair">
                         <input type="text" class="sum-text" placeholder="标的" data-sum-bind="1" data-sum-cat="2"
                             data-sum-idx="0" data-sum-field="symbol">
@@ -2870,6 +2892,7 @@
                             <option value="strong_short">强空</option>
                         </select>
                     </div>
+                    -->
                     <!-- <div class="sum-input-pair">
                         <input type="text" class="sum-text" placeholder="标的" data-sum-bind="1" data-sum-cat="2"
                             data-sum-idx="4" data-sum-field="symbol">
@@ -3529,6 +3552,19 @@
             <div class="hist-list" id="histList"></div>
         </div>
 
+        <!-- S8 回测输出 -->
+        <div class="card" id="s8Card">
+            <div class="hist-head">
+                <div class="hist-title">回测输出（S8 次日目标） <span class="hist-sub" id="s8Status">加载中…</span></div>
+                <div class="hist-actions">
+                    <button type="button" class="btn btn-sm" id="s8ReloadBtn">重新生成</button>
+                    <button type="button" class="btn btn-sm btn-primary" id="s8CopyBtn">复制</button>
+                </div>
+            </div>
+            <textarea id="s8Output" class="s8-ta" readonly spellcheck="false"
+                placeholder="正在读取回测结果…"></textarea>
+        </div>
+
         <div class="hist-modal" id="histModal" aria-hidden="true">
             <div class="hist-modal-box">
                 <div class="hist-modal-title" id="histModalTitle">恢复仓位</div>
@@ -3969,6 +4005,7 @@
                         const parsed = parseStateV5(cloudData);
                         if (parsed) {
                             state = parsed;
+                            syncCat1LimitsToTotalOnLoad();
                             saveState(state);
                             if (typeof renderAll === 'function') renderAll();
                             return true;
@@ -4023,14 +4060,23 @@
         }
         function bindCatLimitInput(el) {
             if (!el) return;
+            const isShort = el.id === "lim-1";
             const apply = () => {
                 el.value = normalizeCatLimitStr(el.value);
                 syncLimitsFromDom();
+                if (isShort) {
+                    rescaleCat1FromBase();
+                    cat1LimitBase = null;
+                    state.cat1LimitTotal = Number(state.limits["1"]) || 0;
+                }
                 debouncedSave();
                 renderAll();
             };
+            el.addEventListener("focus", () => { if (isShort) captureCat1LimitBase(); });
+            el.addEventListener("pointerdown", () => { if (isShort) captureCat1LimitBase(); });
             el.addEventListener("input", () => {
                 syncLimitsFromDom();
+                if (isShort) rescaleCat1FromBase();
                 debouncedSave();
                 renderAll();
             });
@@ -4232,6 +4278,8 @@
             if (obj.userMemo != null) st.userMemo = String(obj.userMemo);
             // 短线 1中/2中 档位（本地与云端回填）
             st.cat1Mode = normalizeCat1Mode(obj.cat1Mode);
+            // 短线各标的上限所对应的总仓位基准（用于总仓位变化时等比换算）
+            st.cat1LimitTotal = Number.isFinite(Number(obj.cat1LimitTotal)) && Number(obj.cat1LimitTotal) > 0 ? Number(obj.cat1LimitTotal) : null;
             // 分类头输入
             st.catHeaderInputs = normalizeCatHeaderInputs(obj.catHeaderInputs);
             return st;
@@ -4258,16 +4306,23 @@
             ["wti", "xop", "zzo"],
             ["ag", "au", "ssh"]
         ];
-        /* 短线两套档位：1中 / 2中，上限与仓位共用同一套下拉 */
-        const CAT1_MODE_OPTIONS = {
-            "1": [0, 0.625, 1.25, 1.875, 2.5],
-            "2": [0, 1.25, 2.5, 3.75, 5]
-        };
+        /* 短线两套档位：单个标的上限 = 短线总仓位 × 25%（1中）/ 50%（2中），按 0/25%/50%/75%/100% 分 5 档 */
+        const CAT1_MODE_RATIO = { "1": 0.25, "2": 0.5 };
+        const CAT1_TOTAL_FALLBACK = 10;
         const CAT1_MODE_LABELS = { "1": "1中", "2": "2中" };
         function normalizeCat1Mode(raw) { return String(raw) === "2" ? "2" : "1"; }
         /* 短线 4 个标的共用一个状态 */
         function cat1Mode() { return normalizeCat1Mode(state && state.cat1Mode); }
-        function cat1Options(mode) { return CAT1_MODE_OPTIONS[normalizeCat1Mode(mode)].slice(); }
+        function cat1TotalLimit() {
+            const v = toNum(state && state.limits ? state.limits["1"] : "");
+            return Number.isFinite(v) && v > 0 ? v : CAT1_TOTAL_FALLBACK;
+        }
+        function cat1Options(mode) {
+            const m = normalizeCat1Mode(mode);
+            const max = cat1TotalLimit() * CAT1_MODE_RATIO[m];
+            const r4 = v => Math.round(v * 10000) / 10000;
+            return [0, r4(max * 0.25), r4(max * 0.5), r4(max * 0.75), r4(max)];
+        }
         /* 切换档位后，旧值若不在新档位内则取最接近的档位（等距取较小值） */
         function cat1SnapToOptions(val, opts) {
             const s = String(val == null ? "" : val).trim();
@@ -4280,7 +4335,7 @@
             }
             return String(best);
         }
-        /* 短线第二列仓位可选值：第一列有上限时只允许「上限本身」或「上限的一半」；未设上限时返回 null（回退到档位） */
+        /* 短线第二列仓位可选值：第一列有上限时为「上限本身」「上限的一半」「0（空仓）」三态；未设上限时返回 null（回退到档位） */
         function cat1PosOptions(limit) {
             const raw = String(limit == null ? "" : limit).trim();
             const lim = toNum(raw);
@@ -4288,15 +4343,88 @@
             if (lim === 0) return [0];
             const full = Math.round(lim * 10000) / 10000;
             const half = Math.round(lim * 5000) / 10000;
-            return Math.abs(half - full) > 1e-9 ? [full, half] : [full];
+            const arr = Math.abs(half - full) > 1e-9 ? [full, half] : [full];
+            arr.push(0);
+            return arr;
         }
-        /* 第一列（上限）变化后，把第二列（仓位）吸附到「上限 / 上限的一半」内 */
+        /* 第一列（上限）变化后，把第二列（仓位）吸附到「上限 / 上限的一半 / 0」内 */
         function syncCat1PosToLimit(node) {
             const opts = cat1PosOptions(node.posLimit);
             if (!opts) return;
             const slot = getSlot(node, 0);
             const cur = String(slot.pos == null ? "" : slot.pos).trim();
             slot.pos = cur === "" ? String(opts[0]) : cat1SnapToOptions(cur, opts);
+        }
+        /* 短线总上限变化：各标的上限与仓位按「旧值 × 新总仓位/旧总仓位」等比换算，并按新档位上限封顶 */
+        let cat1LimitBase = null;
+        function cat1SlotPosRaw(node) {
+            const s = node && node.slots ? node.slots[0] : null;
+            return s && s.pos != null ? String(s.pos) : "";
+        }
+        function captureCat1LimitBase() {
+            const total = Number(state && state.limits ? state.limits["1"] : 0) || 0;
+            const map = {};
+            for (const n of (state && state.tree ? state.tree["1"] : [])) {
+                map[n.id] = { lim: n.posLimit == null ? "" : String(n.posLimit), pos: cat1SlotPosRaw(n) };
+            }
+            cat1LimitBase = { total: total, map: map };
+        }
+        function rescaleCat1FromBase() {
+            const base = cat1LimitBase;
+            if (!base || !(base.total > 0)) return;
+            const next = Number(state && state.limits ? state.limits["1"] : 0) || 0;
+            if (!(next > 0)) return;
+            const ratio = next / base.total;
+            const maxPer = next * CAT1_MODE_RATIO[cat1Mode()];
+            for (const n of state.tree["1"]) {
+                const b = base.map[n.id];
+                if (!b || String(b.lim).trim() === "") continue;
+                const v0 = toNum(b.lim);
+                if (!Number.isFinite(v0) || v0 < 0) continue;
+                const lim = Math.min(v0 * ratio, maxPer);
+                n.posLimit = String(Math.round(lim * 10000) / 10000);
+                const pv = toNum(b.pos);
+                if (String(b.pos).trim() !== "" && Number.isFinite(pv)) {
+                    const p = Math.min(pv * ratio, lim);
+                    n.slots[0].pos = String(Math.round(p * 10000) / 10000);
+                }
+                syncCat1PosToLimit(n);
+            }
+        }
+        /* 各标的上限与仓位按 ratio 等比换算，并以新总仓位的单标的上限封顶 */
+        function scaleCat1PosLimits(ratio, total) {
+            const maxPer = total * CAT1_MODE_RATIO[cat1Mode()];
+            for (const n of state.tree["1"]) {
+                const v0 = getNodePosLimit(n);
+                if (v0 == null) continue;
+                const lim = Math.min(v0 * ratio, maxPer);
+                n.posLimit = String(Math.round(lim * 10000) / 10000);
+                const posRaw = cat1SlotPosRaw(n);
+                const pv = toNum(posRaw);
+                if (posRaw.trim() !== "" && Number.isFinite(pv)) {
+                    const p = Math.min(pv * ratio, lim);
+                    n.slots[0].pos = String(Math.round(p * 10000) / 10000);
+                }
+                syncCat1PosToLimit(n);
+            }
+        }
+        /* 加载时校准：旧数据按 10 基准换算一次；已记录基准的按“新总仓位/旧基准”换算 */
+        function syncCat1LimitsToTotalOnLoad() {
+            const total = cat1TotalLimit();
+            if (!(total > 0)) return;
+            const baseRaw = Number(state.cat1LimitTotal);
+            const base = Number.isFinite(baseRaw) && baseRaw > 0 ? baseRaw : null;
+            let scaled = false;
+            if (base == null) {
+                if (Math.abs(total - CAT1_TOTAL_FALLBACK) > 1e-9) { scaleCat1PosLimits(total / CAT1_TOTAL_FALLBACK, total); scaled = true; }
+            } else if (Math.abs(base - total) > 1e-9) {
+                scaleCat1PosLimits(total / base, total);
+                scaled = true;
+            }
+            state.cat1LimitTotal = total;
+            if (scaled) {
+                try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) { /* 静默 */ }
+            }
         }
         /* 评级阶梯：强空/空/中/多/强多 */
         const CAT2_RATING_KEYS = ["qk", "k", "n", "d", "qd"];
@@ -4401,6 +4529,38 @@
         function cat2HoldOf(node) {
             return round2(cat2LadderPos(state.tree["2"].indexOf(node), node) * cat2GearCoef(node.gear));
         }
+        /* 中线：隐藏/显示 0 仓位标的（父行按持仓，子行按子类仓位） */
+        let cat2HideZero = false;
+        try { cat2HideZero = localStorage.getItem("posMgr.cat2HideZero") === "1"; } catch (e) { }
+        function applyCat2ZeroFilter() {
+            const mount = document.getElementById("mount-2");
+            if (!mount) return;
+            mount.querySelectorAll('tr[data-cat="2"]').forEach(tr => {
+                let raw = "0";
+                const hold = tr.querySelector(".cat2-hold");
+                if (hold) raw = hold.textContent;
+                else {
+                    const cp = tr.querySelector(".cat2-child-pos");
+                    if (cp) raw = cp.textContent;
+                }
+                const n = Number(String(raw).replace(/[^\d.\-]/g, ""));
+                const zero = !Number.isFinite(n) || Math.abs(n) < 1e-9;
+                tr.style.display = (cat2HideZero && zero) ? "none" : "";
+            });
+        }
+        function syncCat2ZeroBtn() {
+            const btn = document.getElementById("cat2ZeroToggle");
+            if (!btn) return;
+            btn.textContent = cat2HideZero ? "显示全部" : "隐藏0仓";
+            btn.title = cat2HideZero ? "当前隐藏 0 仓位标的，点击显示全部" : "当前显示全部，点击隐藏 0 仓位标的";
+            btn.classList.toggle("btn-primary", cat2HideZero);
+        }
+        function toggleCat2Zero() {
+            cat2HideZero = !cat2HideZero;
+            try { localStorage.setItem("posMgr.cat2HideZero", cat2HideZero ? "1" : "0"); } catch (e) { }
+            syncCat2ZeroBtn();
+            applyCat2ZeroFilter();
+        }
         function syncCat2Holds() {
             const mount = document.getElementById("mount-2");
             if (!mount) return;
@@ -4478,6 +4638,7 @@
                         const parsed = parseStateV5(cloudData);
                         if (parsed) {
                             state = parsed;
+                            syncCat1LimitsToTotalOnLoad();
                             saveState(state);
                             if (typeof renderAll === 'function') renderAll();
                         }
@@ -4515,6 +4676,9 @@
                 }
             }
         }
+
+        /* 短线各标的上限与总仓位对齐（旧数据按 10 基准换算） */
+        syncCat1LimitsToTotalOnLoad();
 
         /* ---- 仓位计算 ---- */
         function calcAmtTree(posStr) {
@@ -5655,7 +5819,7 @@
             return h + "</select>";
         }
 
-        /* 短线：标的(下拉) + 上限(档位下拉) + 仓位(下拉，仅上限/上限的一半) + ⋯；1中/2中 由卡片顶部统一切换 */
+        /* 短线：标的(下拉) + 上限(档位下拉) + 仓位(下拉，上限/上限的一半/0) + ⋯；1中/2中 由卡片顶部统一切换 */
         function rowCat1Html(node, idx) {
             // 先按第一列上限校正第二列仓位，保证显示、存储与汇总一致
             syncCat1PosToLimit(node);
@@ -5663,7 +5827,7 @@
             let h = '<div class="row-one cat1-row">';
             h += symbolSelectHtml("1", node, idx, "inp inp-sym");
             h += cat1NumSelectHtml("limit", node.posLimit, "cat1-num-sel", "上限%，可选或滚轮调整");
-            h += cat1NumSelectHtml("pos", slot.pos, "cat1-num-sel cat1-pos-sel", "仓位%，只能选择上限本身或上限的一半", cat1PosOptions(node.posLimit));
+            h += cat1NumSelectHtml("pos", slot.pos, "cat1-num-sel cat1-pos-sel", "仓位%，可选上限本身、上限的一半或 0（空仓）", cat1PosOptions(node.posLimit));
             h += moreHtml("1", node, {});
             return h + "</div>";
         }
@@ -5979,16 +6143,31 @@
                         syncLimitsFromDom(); debouncedSave(); refreshPosSummariesOnly();
                     };
                     el.addEventListener("change", apply);
+                    // 滚轮统一按数值方向：上滑取下一档更小值，下滑取下一档更大值（不受选项排列顺序影响）
                     el.addEventListener("wheel", ev => {
                         ev.preventDefault();
-                        const i = el.selectedIndex;
-                        const next = Math.max(0, Math.min(el.options.length - 1, i + (ev.deltaY < 0 ? 1 : -1)));
-                        if (next === i) return;
+                        const dir = ev.deltaY < 0 ? -1 : 1;
+                        const cur = el.selectedIndex;
+                        const curVal = Number(el.options[cur] && el.options[cur].value);
+                        if (!Number.isFinite(curVal)) return;
+                        let next = -1, pick = null;
+                        for (let i = 0; i < el.options.length; i++) {
+                            if (i === cur) continue;
+                            const v = Number(el.options[i].value);
+                            if (!Number.isFinite(v)) continue;
+                            if (dir < 0) {
+                                if (v < curVal - 1e-9 && (pick === null || v > pick)) { next = i; pick = v; }
+                            } else {
+                                if (v > curVal + 1e-9 && (pick === null || v < pick)) { next = i; pick = v; }
+                            }
+                        }
+                        if (next < 0) return;
                         el.selectedIndex = next;
                         apply();
                     }, { passive: false });
                 });
             }
+            if (cat === "2") applyCat2ZeroFilter();
         }
 
         /* ---- 附加行 ---- */
@@ -6589,6 +6768,7 @@
             }
             if (!src) throw new Error("无法识别：不是仓位导出或历史快照");
             state = parseStateV5(src);
+            syncCat1LimitsToTotalOnLoad();
             lastLocalChangeAt = Date.now();
             // 本次导入以本地为准：短时间忽略云端回拉，并立即上传，防止旧云端数据覆盖
             cloudApplyBlockedUntil = Date.now() + CLOUD_IMPORT_GUARD_MS;
@@ -6695,11 +6875,28 @@
                     values: list.map(e => Number(e.totals && e.totals[k]) || 0)
                 }));
             }
-            /* 四个大类：短线第 i 行 + 中线第 i 行（中线父行已汇总其子类），另加总仓位 */
+            /* n = 短线第 1 行 + 中线第 1 大类 + 长线总量（长线整段加总）；k/o/a = 短线第 i 行 + 中线第 i 大类 */
             function nodePos(n) {
                 const slot = n && n.slots && n.slots[0];
                 const p = toNum(slot && slot.pos);
                 return Number.isFinite(p) && p > 0 ? round2(p) : 0;
+            }
+            function bigClassValues(entry) {
+                const tree = (entry && entry.data && entry.data.tree) || null;
+                if (tree) {
+                    const longTotal = (tree["3"] || []).reduce((s, n) => round2(s + nodePos(n)), 0);
+                    const out = [];
+                    for (let i = 0; i < 4; i++) {
+                        const row1 = (tree["1"] || [])[i];
+                        const row2 = (tree["2"] || [])[i];
+                        const base = nodePos(row1) + nodePos(row2);
+                        out.push(round2(i === 0 ? base + longTotal : base));
+                    }
+                    return out;
+                }
+                const nk = entry && entry.totals && entry.totals.nkoa;
+                if (Array.isArray(nk) && nk.length === 4) return nk.map(v => round2(Number(v) || 0));
+                return [0, 0, 0, 0];
             }
             function bigClassSeries(list) {
                 const out = [];
@@ -6708,14 +6905,11 @@
                     out.push({
                         key: "b:" + i,
                         label: (meta && meta.label) || ("第" + (i + 1) + "行"),
-                        title: "短线第" + (i + 1) + "行 + 中线第" + (i + 1) + "行",
+                        title: i === 0
+                            ? "短线第1行 + 中线第1大类 + 长线总量"
+                            : "短线第" + (i + 1) + "行 + 中线第" + (i + 1) + "行",
                         color: SYM_COLORS[i % SYM_COLORS.length],
-                        values: list.map(e => {
-                            const tree = (e.data && e.data.tree) || {};
-                            const row1 = (tree["1"] || [])[i];
-                            const row2 = (tree["2"] || [])[i];
-                            return round2(nodePos(row1) + nodePos(row2));
-                        })
+                        values: list.map(e => bigClassValues(e)[i])
                     });
                 }
                 out.push({
@@ -6851,24 +7045,31 @@
                 const box = $("histList");
                 if (!box) return;
                 const rows = entries.slice().reverse();
-                const shown = listExpanded ? rows : rows.slice(0, 30);
+                const LIST_PREVIEW = 3;
+                const shown = listExpanded ? rows : rows.slice(0, LIST_PREVIEW);
                 box.innerHTML = shown.length ? shown.map(e => {
                     const t = e.totals || {};
                     const tag = e.source === "manual" ? "手动" : (e.recovered ? "补记" : "自动");
                     const disabled = (!canEdit() || navigator.onLine === false) ? " disabled" : "";
+                    const hasBig = Array.isArray(t.nkoa) || !!(e.data && e.data.tree);
+                    const big = hasBig ? bigClassValues(e) : [];
+                    const bigLabels = (typeof CAT2_ROWS !== "undefined" ? CAT2_ROWS.map(m => m.label) : ["n", "k", "o", "a"]);
+                    const bigHtml = hasBig ? '<span class="hist-sep">|</span>'
+                        + bigLabels.map((nm, k) => '<span>' + esc(nm) + " " + fmtPct(big[k]) + '</span>').join("") : "";
                     return '<div class="hist-row">' +
                         '<div class="hist-row-main">' +
                         '<div class="hist-date">' + esc(e.date.slice(5)) + '<span class="hist-src">' + tag + '</span></div>' +
                         '<div class="hist-vals"><b>' + fmtPct(t.all) + '%</b>' +
-                        '<span>短 ' + fmtPct(t["1"]) + '</span><span>中 ' + fmtPct(t["2"]) + '</span><span>长 ' + fmtPct(t["3"]) + '</span></div>' +
+                        '<span>短 ' + fmtPct(t["1"]) + '</span><span>中 ' + fmtPct(t["2"]) + '</span><span>长 ' + fmtPct(t["3"]) + '</span>'
+                        + bigHtml + '</div>' +
                         '</div>' +
                         '<button type="button" class="hist-restore" data-hist-restore="' + esc(e.date) + '"' + disabled + '>恢复</button>' +
                         '</div>';
                 }).join("") : '<div class="hist-empty" style="position:static;">暂无历史数据</div>';
                 const more = $("histMoreBtn");
                 if (more) {
-                    more.textContent = listExpanded ? "收起" : "展开全部";
-                    more.style.display = rows.length > 30 ? "" : "none";
+                    more.textContent = listExpanded ? "收起" : ("展开全部（" + rows.length + " 天）");
+                    more.style.display = rows.length > LIST_PREVIEW ? "" : "none";
                 }
             }
 
@@ -6882,6 +7083,7 @@
                 merged.userMemo = state.userMemo;
                 const next = parseStateV5(merged);
                 state = next;
+                syncCat1LimitsToTotalOnLoad();
                 saveState(state);
                 applyLimitsToDom();
                 renderAll();
@@ -7063,6 +7265,145 @@
             return { init: init, reload: load, currentTotals: currentTotals };
         })();
 
+        /* ---- S8 回测输出：读取 s8.json，生成键值对文本 ---- */
+        function s8Pct(v) {
+            const n = Number(v);
+            return isFinite(n) ? (n * 100).toFixed(2) + "%" : "—";
+        }
+        function s8PctTrim(v) {
+            return String(Math.round((Number(v) || 0) * 10000) / 100) + "%";
+        }
+        function s8PctCompact(v) {
+            const n = Number(v) || 0;
+            return n === 0 ? "0" : (n * 100).toFixed(2);
+        }
+        function s8Sum(arr, code) {
+            return (arr || []).filter(x => x.code === code)
+                .reduce((a, x) => a + (Number(x.weight) || 0), 0);
+        }
+        function buildS8Text(data) {
+            const nx = (data && data.next) || {};
+            const layers = nx.layers || {};
+            const base = layers.base || [];
+            const sweep = layers.sweep || [];
+            const mid = layers.mid || [];
+            const short = layers.short || [];
+            const totals = nx.layer_totals || {};
+            const lines = [];
+
+            lines.push("期末日期次日: " + (nx.date || "—"));
+            lines.push("");
+            lines.push("长线（底仓，" + base.length + " 个）");
+            base.forEach(it => {
+                let note = "";
+                if (!it.enabled) {
+                    note = "（" + (String(it.rule || "").indexOf("MA32") >= 0 ? "MA32 关闭，清仓" : "未启用") + "）";
+                }
+                lines.push("长线-" + it.alias + " " + it.code + ": " + s8Pct(it.weight) + note);
+            });
+            lines.push("长线小计: " + s8Pct(totals.base));
+            lines.push("");
+            lines.push("补仓层（0~45%）");
+            sweep.forEach(it => {
+                const note = it.enabled ? "（gate 开启）" : "（gate 关闭：收盘 < EMA8 且 < EMA13）";
+                lines.push("补仓-" + it.alias + " " + it.code + ": " + s8Pct(it.weight) + note);
+            });
+            lines.push("补仓小计: " + s8Pct(totals.sweep));
+            lines.push("");
+
+            const baseCodes = [];
+            base.forEach(it => { if (baseCodes.indexOf(it.code) < 0) baseCodes.push(it.code); });
+            sweep.forEach(it => { if (baseCodes.indexOf(it.code) < 0) baseCodes.push(it.code); });
+            baseCodes.forEach(code => {
+                const item = base.filter(x => x.code === code)[0] || sweep.filter(x => x.code === code)[0] || {};
+                lines.push("长线-" + item.alias + " " + code + "共计: " + s8Pct(s8Sum(base, code) + s8Sum(sweep, code)));
+            });
+            lines.push("长线共计: " + s8Pct((Number(totals.base) || 0) + (Number(totals.sweep) || 0)));
+            lines.push("");
+
+            lines.push("中线（周线 MACD，" + mid.length + " 池）");
+            mid.forEach(it => {
+                const state = Number(it.state) || 0;
+                const note = state > 0
+                    ? "（额度 " + s8PctTrim(it.quota) + " × state " + s8PctTrim(state) + "）"
+                    : "（选中，state " + s8PctTrim(state) + "）";
+                lines.push("中线-" + it.pool + "池 " + it.alias + " " + it.code + ": " + s8Pct(it.weight) + note);
+            });
+            lines.push("中线小计: " + s8Pct(totals.mid));
+            lines.push("");
+
+            lines.push("短线（日线 MACD，" + short.length + " 池）");
+            short.forEach(it => {
+                lines.push("短线-" + it.pool + "池 " + it.alias + " " + it.code + ": " + s8Pct(it.weight)
+                    + "（state " + s8PctTrim(it.state) + "）");
+            });
+            lines.push("短线小计: " + s8Pct(totals.short));
+            lines.push("");
+
+            lines.push("按标的合并");
+            const codes = [];
+            mid.forEach(it => { if (codes.indexOf(it.code) < 0) codes.push(it.code); });
+            short.forEach(it => { if (codes.indexOf(it.code) < 0) codes.push(it.code); });
+            base.forEach(it => { if (codes.indexOf(it.code) < 0) codes.push(it.code); });
+            sweep.forEach(it => { if (codes.indexOf(it.code) < 0) codes.push(it.code); });
+            codes.forEach(code => {
+                const m = s8Sum(mid, code), s = s8Sum(short, code);
+                const b = s8Sum(base, code), w = s8Sum(sweep, code);
+                const meta = mid.concat(short, base, sweep).filter(x => x.code === code)[0] || {};
+                const total = (nx.targets && nx.targets[code] != null) ? nx.targets[code] : (m + s + b + w);
+                let note = "";
+                if (m + s > 0) note = "（中线" + s8PctCompact(m) + " + 短线" + s8PctCompact(s) + "）";
+                else if (b > 0 && w === 0) note = "（仅底仓，无补仓）";
+                else if (b > 0 && w > 0) note = "（底仓" + s8PctCompact(b) + " + 补仓" + s8PctCompact(w) + "）";
+                lines.push((meta.alias || "") + " " + code + ": " + s8Pct(total) + note);
+            });
+            lines.push("");
+            lines.push("次日总仓位: " + s8Pct(nx.total_position));
+            lines.push("现金: " + s8Pct(nx.cash));
+            return lines.join("\n");
+        }
+        function setS8Status(text) {
+            const el = document.getElementById("s8Status");
+            if (el) el.textContent = text;
+        }
+        async function loadS8Output() {
+            const ta = document.getElementById("s8Output");
+            if (!ta) return;
+            setS8Status("加载中…");
+            try {
+                const res = await fetch("./s8.json?t=" + Date.now(), { cache: "no-store" });
+                if (!res.ok) throw new Error("HTTP " + res.status);
+                const data = await res.json();
+                ta.value = buildS8Text(data);
+                setS8Status(data.generated_at
+                    ? "更新于 " + String(data.generated_at).replace("T", " ").slice(0, 16)
+                    : "已更新");
+            } catch (e) {
+                ta.value = "加载 s8.json 失败：" + (e && e.message ? e.message : e);
+                setS8Status("加载失败");
+            }
+        }
+        function initS8Panel() {
+            if (!document.getElementById("s8Card")) return;
+            const reload = document.getElementById("s8ReloadBtn");
+            const copy = document.getElementById("s8CopyBtn");
+            if (reload) reload.addEventListener("click", loadS8Output);
+            if (copy) copy.addEventListener("click", function () {
+                const ta = document.getElementById("s8Output");
+                if (!ta || !ta.value) return;
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    navigator.clipboard.writeText(ta.value).then(
+                        function () { setS8Status("已复制"); },
+                        function () { ta.select(); document.execCommand("copy"); setS8Status("已复制"); }
+                    );
+                } else {
+                    ta.select();
+                    try { document.execCommand("copy"); setS8Status("已复制"); } catch (e) { }
+                }
+            });
+            loadS8Output();
+        }
+
         /* ---- 初始化 ---- */
         function init() {
             initSchDayPop();
@@ -7102,6 +7443,11 @@
                 });
             });
             ["lim-1", "lim-2", "lim-3"].forEach(id => bindCatLimitInput(document.getElementById(id)));
+            const zeroBtn = document.getElementById("cat2ZeroToggle");
+            if (zeroBtn) {
+                syncCat2ZeroBtn();
+                zeroBtn.addEventListener("click", toggleCat2Zero);
+            }
 
             document.getElementById("btnExAdd").addEventListener("click", () => {
                 syncLimitsFromDom();
@@ -7143,6 +7489,9 @@
 
             /* 仓位历史卡片 */
             try { HistoryUI.init(); } catch (e) { console.warn("[history] init:", e); }
+
+            /* S8 回测输出卡片 */
+            initS8Panel();
 
             /* 每30秒刷新行底色 */
             setInterval(refreshAllRowSchedules, 30000);
@@ -7747,4 +8096,4 @@
 
 
 </html>
-<!-- 2026年12月2日 1 -->
+<!-- 2026年12月8日 1 -->
