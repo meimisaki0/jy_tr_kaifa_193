@@ -1342,21 +1342,19 @@
             resize: vertical;
         }
 
-        .s8-ta {
+        .user-memo-preview.s8-md-preview {
+            display: block;
             width: 100%;
-            min-height: 360px;
+            min-height: 140px;
+            height: auto;
+            max-height: none;
             margin-top: 6px;
-            padding: 8px;
-            border-radius: var(--radius-sm);
-            border: 1px solid var(--bd);
-            background: #0a1020;
-            color: var(--txt);
+            overflow-x: auto;
             font-size: 11px;
-            line-height: 1.55;
-            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-            white-space: pre-wrap;
-            word-break: break-all;
-            resize: vertical;
+        }
+
+        .user-memo-preview.s8-md-preview table {
+            font-size: 11px;
         }
 
         .visually-hidden {
@@ -3561,8 +3559,7 @@
                     <button type="button" class="btn btn-sm btn-primary" id="s8CopyBtn">复制</button>
                 </div>
             </div>
-            <textarea id="s8Output" class="s8-ta" readonly spellcheck="false"
-                placeholder="正在读取回测结果…"></textarea>
+            <div id="s8Output" class="user-memo-preview s8-md-preview">正在读取回测结果…</div>
         </div>
 
         <div class="hist-modal" id="histModal" aria-hidden="true">
@@ -7367,20 +7364,46 @@
             const el = document.getElementById("s8Status");
             if (el) el.textContent = text;
         }
+        let s8RawMarkdown = "";
+        function s8RenderMarkdown(md) {
+            const el = document.getElementById("s8Output");
+            if (!el) return;
+            if (typeof marked !== "undefined" && marked && typeof marked.parse === "function") {
+                el.innerHTML = marked.parse(md);
+            } else {
+                el.innerHTML = "";
+                const pre = document.createElement("pre");
+                pre.textContent = md;
+                el.appendChild(pre);
+            }
+        }
+        function s8CopyFallback() {
+            if (!s8RawMarkdown) return;
+            const ta = document.createElement("textarea");
+            ta.value = s8RawMarkdown;
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            try { document.execCommand("copy"); setS8Status("已复制"); } catch (e) { }
+            document.body.removeChild(ta);
+        }
         async function loadS8Output() {
-            const ta = document.getElementById("s8Output");
-            if (!ta) return;
+            const el = document.getElementById("s8Output");
+            if (!el) return;
             setS8Status("加载中…");
             try {
                 const res = await fetch("./s8.json?t=" + Date.now(), { cache: "no-store" });
                 if (!res.ok) throw new Error("HTTP " + res.status);
                 const data = await res.json();
-                ta.value = buildS8Text(data);
+                s8RawMarkdown = buildS8Text(data);
+                s8RenderMarkdown(s8RawMarkdown);
                 setS8Status(data.generated_at
                     ? "更新于 " + String(data.generated_at).replace("T", " ").slice(0, 16)
                     : "已更新");
             } catch (e) {
-                ta.value = "加载 s8.json 失败：" + (e && e.message ? e.message : e);
+                s8RawMarkdown = "";
+                el.textContent = "加载 s8.json 失败：" + (e && e.message ? e.message : e);
                 setS8Status("加载失败");
             }
         }
@@ -7390,16 +7413,14 @@
             const copy = document.getElementById("s8CopyBtn");
             if (reload) reload.addEventListener("click", loadS8Output);
             if (copy) copy.addEventListener("click", function () {
-                const ta = document.getElementById("s8Output");
-                if (!ta || !ta.value) return;
+                if (!s8RawMarkdown) return;
                 if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(ta.value).then(
+                    navigator.clipboard.writeText(s8RawMarkdown).then(
                         function () { setS8Status("已复制"); },
-                        function () { ta.select(); document.execCommand("copy"); setS8Status("已复制"); }
+                        function () { s8CopyFallback(); }
                     );
                 } else {
-                    ta.select();
-                    try { document.execCommand("copy"); setS8Status("已复制"); } catch (e) { }
+                    s8CopyFallback();
                 }
             });
             loadS8Output();
@@ -8097,4 +8118,4 @@
 
 
 </html>
-<!-- 2026年12月8日 2 -->
+<!-- 2026年12月8日 3 -->
