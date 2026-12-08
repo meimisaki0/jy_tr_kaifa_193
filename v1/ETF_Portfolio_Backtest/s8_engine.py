@@ -1,0 +1,672 @@
+"""S8 策略回测引擎（网站集成版）。
+
+对外只暴露三个函数：
+    run(monthly_mdd_threshold=None) -> dict   # 完整 JSON 载荷
+    run_variant(name) -> dict                 # s8 / s8-4 / s8-6 / s8-8
+    latest_only() -> dict                     # 只返回最新持仓 + 次日目标（轻量）
+
+不依赖任何 _tmp_* 脚本，只依赖 config / strategy4 / metrics / signals。
+
+S8 规则（审计口径）：
+    底仓  20% 513100 长持 + 30% 501225（收盘 > MA32 才持有，否则 0）
+    中线  40%，N/K/O/A 四池每周选近5日涨幅第一，按周线 MACD state(0/0.5/1) 缩放
+    短线  10%，每日选股，按日线 MACD state(0/0.5/1) 缩放
+    补仓  当 513100 日收盘同时 > EMA8 与 EMA13 时，把全部剩余现金买入 513100
+    区间  2024-05-20 ~ 2026-12-07（666 交易日），万1.2 单边，100 股取整
+可选：
+    monthly_mdd_threshold=-0.04  自然月内回撤达阈值即清仓，至下月恢复（S8-4）
+"""
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from config import (
+    FEE_RATE,
+    INITIAL_CAPITAL,
+    STRATEGY4_BASE_CODE,
+    STRATEGY4_MID_WEIGHTS,
+    STRATEGY4_POOLS,
+    STRATEGY4_SHORT_WEIGHT,
+)
+from metrics import summarize
+from strategy4 import (
+    ASSETS,
+    build_ema_states,
+    build_rank_inputs,
+    build_selections,
+    load_panel,
+)
+
+# ---------------------------------------------------------------- 常量
+BASE = STRATEGY4_BASE_CODE          # 513100 纳指
+FEE = "501225"                      # 费半
+BASE_WEIGHTS = {BASE: 0.20, FEE: 0.30}
+FEE_MA_WINDOW = 32
+GATE_EMA_FAST = 8
+GATE_EMA_SLOW = 13
+EPS = 1e-6
+LOT = 100
+MIN_FEE = 0.0
+
+ASSET_NAMES = {
+    "513100": "纳指ETF", "501225": "费半ETF", "513880": "日经ETF",
+    "513310": "韩国半导体ETF", "513290": "纳指生物科技ETF",
+    "515980": "人工智能ETF", "159770": "机器人ETF", "512480": "半导体ETF",
+    "160723": "华宝油气LOF", "513350": "标普油气上游ETF", "561760": "中油ETF",
+    "518880": "黄金ETF", "517520": "黄金股ETF", "161226": "白银LOF",
+}
+ASSET_ALIAS = {
+    "513100": "ndx", "501225": "sox", "513880": "225", "513310": "kos",
+    "513290": "nbi", "515980": "人", "159770": "机", "512480": "半",
+    "160723": "wti", "513350": "xop", "561760": "zzo", "518880": "xau",
+    "517520": "ssh", "161226": "xag",
+}
+CATEGORY_CODES = {
+    "NASDAQ": {"513100"},
+    "TECH": {"501225", "513880", "513310", "513290", "159770", "512480", "515980"},
+    "OIL": {"160723", "513350", "561760"},
+    "GOLD": {"518880", "517520", "161226"},
+}
+POOL_LABEL = {"N": "纳指池", "K": "A股科技池", "O": "原油池", "A": "黄金池"}
+
+
+# ---------------------------------------------------------------- 基础工具
+def _fee(value: float) -> float:
+    if value <= 0:
+        return 0.0
+    return max(value * FEE_RATE, MIN_FEE)
+
+
+def _lot_round(shares: float) -> int:
+    return int(shares // LOT) * LOT
+
+
+def _to_exec(cond: pd.Series, calendar: pd.DatetimeIndex,
+             dates: pd.DatetimeIndex, fill: float) -> pd.Series:
+    """收盘信号顺延一个交易日，再对齐到回测日期。"""
+    series = cond.reindex(calendar).ffill()
+    return series.shift(1).reindex(dates).fillna(fill)
+
+
+def rule_signal(close_full: pd.Series, calendar, dates, rule) -> pd.Series:
+    """rule: ("ema", f, s) / ("ema_slow", f, s) / ("ma", n) / ("none",)"""
+    kind = rule[0]
+    if kind == "none":
+        return pd.Series(True, index=dates)
+    if kind == "ema":
+        f, s = rule[1], rule[2]
+        ef = close_full.ewm(span=f, adjust=False).mean()
+        es = close_full.ewm(span=s, adjust=False).mean()
+        raw = (close_full > ef) & (close_full > es)
+    elif kind == "ema_slow":
+        s = rule[2]
+        raw = close_full > close_full.ewm(span=s, adjust=False).mean()
+    elif kind == "ma":
+        n = rule[1]
+        raw = close_full > close_full.rolling(n).mean()
+    else:
+        raise ValueError(rule)
+    return _to_exec(raw.astype(float), calendar, dates, 0.0).astype(bool)
+
+
+# ---------------------------------------------------------------- 回测核心
+def simulate(
+    open_df: pd.DataFrame,
+    close_df: pd.DataFrame,
+    dates: pd.DatetimeIndex,
+    mid_selection: pd.DataFrame,
+    short_selection: pd.DataFrame,
+    daily_state: pd.DataFrame,
+    weekly_state: pd.DataFrame,
+    name: str = "S8",
+    base_weights: dict | None = None,
+    base_scales: dict | None = None,
+    sweep_code: str | None = BASE,
+    sweep_gate: np.ndarray | None = None,
+    sweep_exit: bool = True,
+    monthly_mdd_threshold: float | None = None,
+) -> dict:
+    """执行 S8 逐日回测；monthly_mdd_threshold 为 None 时不做月内熔断。"""
+    base_weights = dict(base_weights or BASE_WEIGHTS)
+    assets = ASSETS
+    base = {c: 0.0 for c in assets}
+    mid = {c: 0.0 for c in assets}
+    short = {c: 0.0 for c in assets}
+    sweep = {c: 0.0 for c in assets}
+    cash = float(INITIAL_CAPITAL)
+    trades: list[dict] = []
+    nav_list, exposure_list, cash_list, weight_rows = [], [], [], []
+
+    def held(code: str) -> float:
+        return base[code] + mid[code] + short[code] + sweep[code]
+
+    def record(date, sleeve, code, side, shares, price):
+        category = ("BASE" if sleeve == "BASE" else
+                    "SWEEP" if sleeve == "SWEEP" else
+                    "MID" if sleeve == "MID" else "SHORT")
+        trades.append({
+            "date": date, "sleeve": sleeve, "category": category,
+            "asset": code, "side": side, "shares": shares, "price": price,
+            "value": shares * price, "fee": _fee(shares * price),
+        })
+
+    def sell(book, sleeve, code, desired_value, price, date, side="SELL"):
+        nonlocal cash
+        if pd.isna(price) or desired_value <= EPS:
+            return 0.0
+        target = min(desired_value / price, book[code])
+        lot_target = _lot_round(target)
+        shares = lot_target if lot_target >= LOT else target
+        if shares <= EPS:
+            return 0.0
+        value = shares * price
+        book[code] -= shares
+        cash += value - _fee(value)
+        record(date, sleeve, code, side, shares, price)
+        return value
+
+    def buy(book, sleeve, code, desired_value, price, date):
+        nonlocal cash
+        if pd.isna(price) or desired_value <= EPS:
+            return 0.0
+        # 资金不足时先卖补仓层的纳指腾挪
+        if sweep_code and cash + EPS < desired_value:
+            if code == sweep_code:
+                transfer = min(desired_value - cash, sweep[code] * price)
+                if transfer > EPS:
+                    shares = _lot_round(transfer / price)
+                    if shares >= LOT:
+                        sweep[code] -= shares
+                        book[code] += shares
+                        desired_value -= shares * price
+            else:
+                p = float(open_df.at[date, sweep_code])
+                if pd.notna(p):
+                    sell(sweep, "SWEEP", sweep_code, desired_value - cash, p, date, "SELL_SWEEP")
+        if cash <= MIN_FEE + EPS:
+            return 0.0
+        spend = min(desired_value, cash / (1.0 + FEE_RATE))
+        if spend <= EPS:
+            return 0.0
+        shares = _lot_round(spend / price)
+        if shares < LOT:
+            return 0.0
+        actual = shares * price
+        book[code] += shares
+        cash -= actual + _fee(actual)
+        record(date, sleeve, code, "BUY", shares, price)
+        return actual
+
+    def rebalance_to(book, sleeve, targets, date):
+        for code in assets:
+            price = open_df.at[date, code]
+            if pd.isna(price):
+                continue
+            current = book[code] * price
+            if current > targets.get(code, 0.0) + EPS:
+                sell(book, sleeve, code, current - targets.get(code, 0.0), float(price), date)
+
+    def sleeve_targets(selection, states, weights, date, nav_open):
+        targets = {}
+        for category, pool in STRATEGY4_POOLS.items():
+            selected = selection.at[date, category]
+            weight = weights[category] if weights else STRATEGY4_SHORT_WEIGHT
+            state = float(states.at[date, selected])
+            for code in pool:
+                targets[code] = weight * nav_open * state if code == selected else 0.0
+        return targets
+
+    def buy_underweight(book, sleeve, selection, states, weights, date, nav_open, mark_open):
+        for category, pool in STRATEGY4_POOLS.items():
+            selected = selection.at[date, category]
+            weight = weights[category] if sleeve == "MID" else STRATEGY4_SHORT_WEIGHT
+            target = weight * nav_open * float(states.at[date, selected])
+            current = sum(book[code] * mark_open[code] for code in pool)
+            if target - current > EPS:
+                buy(book, sleeve, selected, target - current,
+                    open_df.at[date, selected], date)
+
+    def clear_all(date):
+        for code in assets:
+            price = open_df.at[date, code]
+            if pd.isna(price):
+                continue
+            for sleeve_name, book in (("BASE", base), ("MID", mid),
+                                      ("SHORT", short), ("SWEEP", sweep)):
+                if book[code] > EPS:
+                    sell(book, sleeve_name, code, book[code] * price,
+                         float(price), date, "SELL_FREEZE")
+
+    # 月内熔断状态
+    freeze_on = monthly_mdd_threshold is not None
+    frozen = False
+    frozen_ym = None
+    current_ym = None
+    month_peak = float(INITIAL_CAPITAL)
+    prev_scale: dict[str, float] = {}
+    freeze_events: list[dict] = []
+    frozen_days = 0
+    sleeve_snapshot: dict | None = None
+
+    for i, date in enumerate(dates):
+        ym = (date.year, date.month)
+        open_row = open_df.loc[date]
+        mark_open = open_row.copy() if i == 0 else open_row.where(
+            open_row.notna(), close_df.iloc[i - 1])
+        nav_open = cash + sum(held(c) * mark_open[c] for c in assets)
+
+        if ym != current_ym:
+            current_ym = ym
+            month_peak = nav_open
+            if frozen and frozen_ym != ym:
+                frozen = False
+                frozen_ym = None
+                prev_scale = {c: -999.0 for c in base_weights}
+
+        if frozen:
+            clear_all(date)
+            nav = cash
+            weights = {c: 0.0 for c in assets}
+            weights["CASH"] = 1.0
+            nav_list.append(nav)
+            exposure_list.append(0.0)
+            cash_list.append(1.0)
+            weight_rows.append(weights)
+            sleeve_snapshot = {
+                "base": {}, "mid": {}, "short": {}, "sweep": {},
+                "cash": 1.0,
+            }
+            frozen_days += 1
+            if cash > month_peak:
+                month_peak = cash
+            continue
+
+        nav_open = cash + sum(held(c) * mark_open[c] for c in assets)
+
+        # 1) 底仓
+        for code, w in base_weights.items():
+            if w <= 0:
+                continue
+            scale = 1.0
+            if base_scales and code in base_scales:
+                scale = float(base_scales[code][i])
+            changed = (i == 0) or (code not in prev_scale) or (scale != prev_scale[code])
+            prev_scale[code] = scale
+            if not changed:
+                continue
+            price = open_df.at[date, code]
+            if pd.isna(price):
+                continue
+            target = w * scale * nav_open
+            current = base[code] * price
+            if current > target + EPS:
+                sell(base, "BASE", code, current - target, float(price), date)
+            elif target - current > EPS:
+                buy(base, "BASE", code, target - current, float(price), date)
+
+        # 2) 中线（周线 MACD state）
+        mt = sleeve_targets(mid_selection, weekly_state, STRATEGY4_MID_WEIGHTS, date, nav_open)
+        rebalance_to(mid, "MID", mt, date)
+        buy_underweight(mid, "MID", mid_selection, weekly_state,
+                        STRATEGY4_MID_WEIGHTS, date, nav_open, mark_open)
+
+        # 3) 短线（日线 MACD state）
+        st = sleeve_targets(short_selection, daily_state, None, date, nav_open)
+        rebalance_to(short, "SHORT", st, date)
+        buy_underweight(short, "SHORT", short_selection, daily_state,
+                        None, date, nav_open, mark_open)
+
+        # 4) 补仓层
+        if sweep_code:
+            gate_on = True if sweep_gate is None else bool(sweep_gate[i])
+            price = open_df.at[date, sweep_code]
+            current = sweep[sweep_code] * price if pd.notna(price) else 0.0
+            if gate_on:
+                if cash > EPS and pd.notna(price):
+                    buy(sweep, "SWEEP", sweep_code, cash, float(price), date)
+            elif sweep_exit and pd.notna(price) and current > EPS:
+                sell(sweep, "SWEEP", sweep_code, current, float(price), date, "SELL_SWEEP")
+
+        close = close_df.loc[date]
+        nav = cash + sum(held(c) * close[c] for c in assets)
+        weights = {c: held(c) * close[c] / nav for c in assets}
+        weights["CASH"] = cash / nav
+        nav_list.append(nav)
+        exposure_list.append((nav - cash) / nav)
+        cash_list.append(cash / nav)
+        weight_rows.append(weights)
+
+        def _sv(book):
+            out = {}
+            for c in assets:
+                p = close[c]
+                if pd.notna(p) and book[c] * p / nav > 1e-4:
+                    out[c] = book[c] * p / nav
+            return out
+
+        sleeve_snapshot = {
+            "base": _sv(base), "mid": _sv(mid),
+            "short": _sv(short), "sweep": _sv(sweep),
+            "cash": cash / nav,
+        }
+
+        if nav > month_peak:
+            month_peak = nav
+        if freeze_on and month_peak > 0:
+            dd = nav / month_peak - 1.0
+            if dd <= monthly_mdd_threshold:
+                frozen = True
+                frozen_ym = ym
+                freeze_events.append({
+                    "month": f"{ym[0]}-{ym[1]:02d}",
+                    "trigger_date": date.date().isoformat(),
+                    "month_drawdown": dd,
+                })
+
+    nav_series = pd.Series(nav_list, index=dates, name=name)
+    returns = nav_series.pct_change()
+    returns.iloc[0] = nav_series.iloc[0] / INITIAL_CAPITAL - 1.0
+    weights_df = pd.DataFrame(weight_rows, index=dates)
+    trades_df = pd.DataFrame(trades)
+    stats = summarize(
+        nav=nav_series, returns=returns,
+        exposure=pd.Series(exposure_list, index=dates),
+        cash_ratio=pd.Series(cash_list, index=dates),
+        weights=weights_df, trades=trades_df, initial=INITIAL_CAPITAL,
+    )
+    return {
+        "name": name,
+        "nav": nav_series,
+        "returns": returns,
+        "weights": weights_df,
+        "trades": trades_df,
+        "stats": stats,
+        "sleeves_last": sleeve_snapshot,
+        "freeze": {
+            "enabled": freeze_on,
+            "threshold": monthly_mdd_threshold,
+            "events": freeze_events,
+            "frozen_days": frozen_days,
+        },
+    }
+
+
+# ---------------------------------------------------------------- 次日目标
+def next_targets(
+    mid_selection, short_selection, weekly_macd, daily_macd,
+    last_date, nav: float, fee_scale_last: float, gate_last: bool,
+) -> dict:
+    """按 T 日收盘信号推算 T+1 开盘的理论目标仓位（按层级拆分）。"""
+    layers = {"base": [], "mid": [], "short": [], "sweep": []}
+    totals = {"base": 0.0, "mid": 0.0, "short": 0.0, "sweep": 0.0}
+
+    for code, w in BASE_WEIGHTS.items():
+        scale = fee_scale_last if code == FEE else 1.0
+        weight = w * scale
+        layers["base"].append({
+            "code": code, "alias": ASSET_ALIAS.get(code, code),
+            "name": ASSET_NAMES.get(code, code),
+            "weight": weight, "enabled": scale > 0,
+            "rule": ("收盘 > MA32" if code == FEE else "长持"),
+        })
+        totals["base"] += weight
+
+    for cat in STRATEGY4_POOLS:
+        code = mid_selection.at[last_date, cat]
+        state = float(weekly_macd.at[last_date, code])
+        weight = STRATEGY4_MID_WEIGHTS[cat] * state
+        layers["mid"].append({
+            "pool": cat, "pool_name": POOL_LABEL[cat],
+            "code": code, "alias": ASSET_ALIAS.get(code, code),
+            "name": ASSET_NAMES.get(code, code),
+            "state": state, "quota": STRATEGY4_MID_WEIGHTS[cat],
+            "weight": weight,
+        })
+        totals["mid"] += weight
+
+    for cat in STRATEGY4_POOLS:
+        code = short_selection.at[last_date, cat]
+        state = float(daily_macd.at[last_date, code])
+        weight = STRATEGY4_SHORT_WEIGHT * state
+        layers["short"].append({
+            "pool": cat, "pool_name": POOL_LABEL[cat],
+            "code": code, "alias": ASSET_ALIAS.get(code, code),
+            "name": ASSET_NAMES.get(code, code),
+            "state": state, "quota": STRATEGY4_SHORT_WEIGHT,
+            "weight": weight,
+        })
+        totals["short"] += weight
+
+    sweep_weight = 0.0
+    if gate_last:
+        sweep_weight = max(0.0, 1.0 - totals["base"] - totals["mid"] - totals["short"])
+    layers["sweep"].append({
+        "code": BASE, "alias": ASSET_ALIAS.get(BASE, BASE),
+        "name": ASSET_NAMES.get(BASE, BASE),
+        "weight": sweep_weight,
+        "enabled": bool(gate_last),
+        "rule": "513100 日收盘同时 > EMA8 与 EMA13 时补满",
+    })
+    totals["sweep"] = sweep_weight
+
+    targets: dict[str, float] = {}
+    for group in ("base", "mid", "short", "sweep"):
+        for item in layers[group]:
+            targets[item["code"]] = targets.get(item["code"], 0.0) + item["weight"]
+
+    total = sum(totals.values())
+    return {
+        "layers": layers,
+        "layer_totals": totals,
+        "targets": targets,
+        "by_category": _by_category(targets),
+        "total_position": total,
+        "cash": max(0.0, 1.0 - total),
+    }
+
+
+def _by_category(weights: dict[str, float]) -> dict:
+    out = {}
+    for cat, codes in CATEGORY_CODES.items():
+        out[cat] = sum(weights.get(c, 0.0) for c in codes if c in weights)
+    out["CASH"] = max(0.0, 1.0 - sum(out.values()))
+    return out
+
+
+def _yearly(nav: pd.Series) -> list[dict]:
+    try:
+        year_end = nav.resample("YE").last()
+    except ValueError:
+        return []
+    prev = year_end.shift(1)
+    if len(prev):
+        prev.iloc[0] = INITIAL_CAPITAL
+    yearly = (year_end / prev - 1.0).dropna()
+    return [{"year": int(idx.year), "return": float(val)} for idx, val in yearly.items()]
+
+
+def _clean(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {str(k): _clean(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_clean(v) for v in obj]
+    if isinstance(obj, (np.integer,)):
+        return int(obj)
+    if isinstance(obj, (np.floating, float)):
+        val = float(obj)
+        return None if (math.isnan(val) or math.isinf(val)) else round(val, 8)
+    if isinstance(obj, (pd.Timestamp,)):
+        return obj.date().isoformat()
+    return obj
+
+
+# ---------------------------------------------------------------- 对外入口
+def run(
+    monthly_mdd_threshold: float | None = None,
+    with_trades: bool = False,
+    with_positions: bool = True,
+) -> dict:
+    """跑一次 S8（或带月内熔断的变体），返回可直接 json.dumps 的载荷。"""
+    frames, open_df, close_df, dates, calendar, _start = load_panel()
+    r5, r10 = build_rank_inputs(frames, calendar, dates)
+    daily_state, weekly_state, daily_macd, weekly_macd = build_ema_states(
+        frames, calendar, dates)
+    mid_sel, short_sel, _ = build_selections(dates, r5, r10)
+
+    fee_scale = rule_signal(frames[FEE]["close"], calendar, dates,
+                            ("ma", FEE_MA_WINDOW)).astype(float)
+    gate = rule_signal(frames[BASE]["close"], calendar, dates,
+                       ("ema", GATE_EMA_FAST, GATE_EMA_SLOW))
+
+    if monthly_mdd_threshold is None:
+        name = "S8"
+    else:
+        name = f"S8-{abs(int(round(monthly_mdd_threshold * 100)))}"
+
+    res = simulate(
+        open_df, close_df, dates, mid_sel, short_sel,
+        daily_macd, weekly_macd,
+        name=name,
+        base_weights=BASE_WEIGHTS,
+        base_scales={FEE: fee_scale.to_numpy()},
+        sweep_code=BASE,
+        sweep_gate=gate.to_numpy(),
+        monthly_mdd_threshold=monthly_mdd_threshold,
+    )
+
+    last = dates[-1]
+    nav_last = float(res["nav"].iloc[-1])
+    fee_last = float(fee_scale.iloc[-1])
+    gate_last = bool(gate.iloc[-1])
+    nxt = next_targets(mid_sel, short_sel, weekly_macd, daily_macd,
+                       last, nav_last, fee_last, gate_last)
+
+    weights_last = res["weights"].iloc[-1].to_dict()
+    positions = {}
+    for code in ASSETS:
+        w = float(weights_last.get(code, 0.0))
+        if w > 1e-4:
+            positions[code] = {
+                "alias": ASSET_ALIAS.get(code, code),
+                "name": ASSET_NAMES.get(code, code),
+                "weight": w,
+            }
+
+    payload: dict[str, Any] = {
+        "strategy": name,
+        "meta": {
+            "name": "策略S8_费半过滤补仓" if name == "S8" else f"策略{name}",
+            "start": dates[0].date().isoformat(),
+            "end": last.date().isoformat(),
+            "next_date": (last + pd.Timedelta(days=1)).date().isoformat(),
+            "trading_days": int(len(dates)),
+            "initial_capital": float(INITIAL_CAPITAL),
+            "final_nav": nav_last,
+            "fee_rate": FEE_RATE,
+            "lot_size": LOT,
+            "rules": {
+                "base": {"513100": 0.20, "501225": "0.30×(收盘>MA32)"},
+                "mid": STRATEGY4_MID_WEIGHTS,
+                "short": STRATEGY4_SHORT_WEIGHT,
+                "sweep": "513100 日收盘 > EMA8 且 > EMA13 时补满空闲现金",
+                "freeze": (f"自然月内回撤 ≤ {monthly_mdd_threshold:.0%} 清仓至下月"
+                           if monthly_mdd_threshold is not None else None),
+            },
+        },
+        "metrics": res["stats"],
+        "yearly": _yearly(res["nav"]),
+        "nav": [
+            {"date": idx.date().isoformat(), "nav": float(val)}
+            for idx, val in res["nav"].items()
+        ],
+        "latest": {
+            "date": last.date().isoformat(),
+            "nav": nav_last,
+            "positions": positions,
+            "by_category": {
+                **{cat: sum(float(weights_last.get(c, 0.0)) for c in codes)
+                   for cat, codes in CATEGORY_CODES.items()},
+                "CASH": float(weights_last.get("CASH", 0.0)),
+            },
+            "layers": res["sleeves_last"],
+        },
+        "next": {
+            "date": (last + pd.Timedelta(days=1)).date().isoformat(),
+            "gate_on": gate_last,
+            "fee_scale": fee_last,
+            **nxt,
+        },
+        "freeze": res["freeze"],
+    }
+
+    if with_positions:
+        payload["positions_daily"] = [
+            {
+                "date": idx.date().isoformat(),
+                **{c: float(row.get(c, 0.0)) for c in ASSETS if float(row.get(c, 0.0)) > 1e-4},
+                "CASH": float(row.get("CASH", 0.0)),
+            }
+            for idx, row in res["weights"].iterrows()
+        ]
+
+    if with_trades:
+        td = res["trades"]
+        payload["trades"] = [
+            {
+                "date": r["date"].date().isoformat(),
+                "sleeve": r["sleeve"], "code": r["asset"],
+                "alias": ASSET_ALIAS.get(r["asset"], r["asset"]),
+                "side": r["side"], "shares": float(r["shares"]),
+                "price": float(r["price"]), "value": float(r["value"]),
+                "fee": float(r["fee"]),
+            }
+            for _, r in td.iterrows()
+        ]
+
+    return _clean(payload)
+
+
+def run_variant(name: str) -> dict:
+    """name: s8 / s8-4 / s8-6 / s8-8"""
+    key = name.lower().replace("_", "-")
+    mapping = {
+        "s8": None, "s8-0": None,
+        "s8-4": -0.04, "s8-6": -0.06, "s8-8": -0.08,
+    }
+    if key not in mapping:
+        raise ValueError(f"未知变体: {name}（可选 s8 / s8-4 / s8-6 / s8-8）")
+    return run(monthly_mdd_threshold=mapping[key])
+
+
+def latest_only() -> dict:
+    """轻量接口：只要最新持仓与次日目标。"""
+    payload = run(with_trades=False, with_positions=False)
+    return {
+        "strategy": payload["strategy"],
+        "meta": payload["meta"],
+        "metrics": payload["metrics"],
+        "latest": payload["latest"],
+        "next": payload["next"],
+    }
+
+
+if __name__ == "__main__":
+    data = run()
+    m = data["metrics"]
+    print(f"{data['strategy']}  {data['meta']['start']} ~ {data['meta']['end']}  "
+          f"{data['meta']['trading_days']} 交易日")
+    print(f"平均年化 {m['avg_annual_return']*100:.2f}%  CAGR {m['cagr']*100:.2f}%  "
+          f"MDD {m['max_drawdown']*100:.2f}%  Sharpe {m['sharpe']:.3f}  "
+          f"期末净值 {m['final_nav']:,.0f}")
+    nx = data["next"]
+    print(f"\n次日 {nx['date']} 目标仓位 {nx['total_position']*100:.2f}%  "
+          f"现金 {nx['cash']*100:.2f}%  gate={nx['gate_on']}")
+    for group in ("base", "mid", "short", "sweep"):
+        for item in nx["layers"][group]:
+            if item["weight"] > 1e-6:
+                print(f"  [{group}] {item['alias']:<5s} {item['name']:<14s} "
+                      f"{item['weight']*100:6.2f}%")
