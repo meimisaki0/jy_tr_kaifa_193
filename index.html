@@ -1357,6 +1357,22 @@
             font-size: 11px;
         }
 
+        .s8-warn {
+            margin: 8px 0 4px;
+            padding: 8px 10px;
+            border-radius: 8px;
+            background: #fdecea;
+            border: 1px solid #f5c2bd;
+            color: #b71c1c;
+            font-size: 12px;
+            line-height: 1.6;
+        }
+
+        .s8-stale {
+            color: #c62828;
+            font-weight: 600;
+        }
+
         .visually-hidden {
             position: absolute;
             width: 1px;
@@ -3559,6 +3575,7 @@
                     <button type="button" class="btn btn-sm btn-primary" id="s8CopyBtn">复制</button>
                 </div>
             </div>
+            <div id="s8Warn" class="s8-warn" style="display:none;"></div>
             <div id="s8Output" class="user-memo-preview s8-md-preview">正在读取回测结果…</div>
         </div>
 
@@ -7291,6 +7308,7 @@
             const section = k => "| **" + k + "** |  |";
             const blank = () => "|  |  |";
 
+            lines.push(row("期末日期（已收盘）", (data.meta && data.meta.end) || "—"));
             lines.push(row("期末日期次日", nx.date || "—"));
             lines.push("| --- | --- |");
             lines.push(blank());
@@ -7351,7 +7369,12 @@
                 const meta = mid.concat(short, base, sweep).filter(x => x.code === code)[0] || {};
                 const total = (nx.targets && nx.targets[code] != null) ? nx.targets[code] : (m + s + b + w);
                 let note = "";
-                if (m + s > 0) note = "（中线" + s8PctCompact(m) + " + 短线" + s8PctCompact(s) + "）";
+                if (m + s > 0) {
+                    const parts = [];
+                    if (m > 0) parts.push("中线" + s8PctCompact(m));
+                    if (s > 0) parts.push("短线" + s8PctCompact(s));
+                    note = "（" + parts.join(" + ") + "）";
+                }
                 else if (b > 0 && w === 0) note = "（仅底仓，无补仓）";
                 else if (b > 0 && w > 0) note = "（底仓" + s8PctCompact(b) + " + 补仓" + s8PctCompact(w) + "）";
                 lines.push(row((meta.alias || "") + " " + code, s8Pct(total) + note));
@@ -7363,6 +7386,44 @@
         function setS8Status(text) {
             const el = document.getElementById("s8Status");
             if (el) el.textContent = text;
+        }
+        function s8Ymd(d) {
+            return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")
+                + "-" + String(d.getDate()).padStart(2, "0");
+        }
+        // 按 A 股收盘时间（15:00，留 5 分钟）推算“期末日应有的次日”
+        function s8ExpectedNextDate() {
+            const now = new Date();
+            const cn = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60000);
+            const base = new Date(cn.getFullYear(), cn.getMonth(), cn.getDate());
+            const afterClose = cn.getHours() > 15 || (cn.getHours() === 15 && cn.getMinutes() >= 5);
+            if (!afterClose) base.setDate(base.getDate() - 1);
+            do { base.setDate(base.getDate() + 1); }
+            while (base.getDay() === 0 || base.getDay() === 6);
+            return s8Ymd(base);
+        }
+        function s8CheckFresh(data) {
+            const nx = (data && data.next) || {};
+            const end = (data && data.meta && data.meta.end) || "";
+            const got = nx.date || "";
+            const expect = s8ExpectedNextDate();
+            const warn = document.getElementById("s8Warn");
+            const stale = got && got < expect;
+            if (warn) {
+                if (stale) {
+                    warn.style.display = "block";
+                    warn.textContent = "行情未更新：期末只有 " + (end || "—")
+                        + "，算出的次日是 " + got + "，应为 " + expect
+                        + "。说明缺少 " + (end || "期末") + " 之后的收盘行情，"
+                        + "请先运行 s8_daily.py 更新数据后再部署。";
+                } else {
+                    warn.style.display = "none";
+                    warn.textContent = "";
+                }
+            }
+            const st = document.getElementById("s8Status");
+            if (st) st.classList.toggle("s8-stale", !!stale);
+            return !stale;
         }
         let s8RawMarkdown = "";
         function s8RenderMarkdown(md) {
@@ -7396,11 +7457,13 @@
                 const res = await fetch("./s8.json?t=" + Date.now(), { cache: "no-store" });
                 if (!res.ok) throw new Error("HTTP " + res.status);
                 const data = await res.json();
+                const fresh = s8CheckFresh(data);
                 s8RawMarkdown = buildS8Text(data);
                 s8RenderMarkdown(s8RawMarkdown);
-                setS8Status(data.generated_at
+                const stamp = data.generated_at
                     ? "更新于 " + String(data.generated_at).replace("T", " ").slice(0, 16)
-                    : "已更新");
+                    : "已更新";
+                setS8Status((fresh ? "" : "数据过期 · ") + stamp);
             } catch (e) {
                 s8RawMarkdown = "";
                 el.textContent = "加载 s8.json 失败：" + (e && e.message ? e.message : e);
@@ -8118,4 +8181,4 @@
 
 
 </html>
-<!-- 2026年12月8日 3 -->
+<!-- 2026年12月8日 4 -->
