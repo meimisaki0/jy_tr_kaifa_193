@@ -91,7 +91,11 @@ def update_one(code: str, target: date) -> date:
         raise RuntimeError(f"缺少原始行情文件 {path}")
     old = pd.read_csv(path, parse_dates=["date"])
     old = old[old["date"] <= pd.Timestamp(target)]
-    last = old["date"].max().date()
+    # 上市前/节假日占位行为 NaN，不能用它们判断“最新交易日”，否则会误判数据已齐而不再补抓
+    valid = old.dropna(subset=["open", "close"])
+    if valid.empty:
+        raise RuntimeError(f"{code} 在 {target} 之前没有任何有效行情")
+    last = valid["date"].max().date()
 
     if last < target:
         start = last + timedelta(days=1)
