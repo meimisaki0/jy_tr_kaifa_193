@@ -458,11 +458,24 @@ def next_targets(
         for item in layers[group]:
             targets[item["code"]] = targets.get(item["code"], 0.0) + item["weight"]
 
+    # 全标的清单（含 0% 仓位），按权重降序；供网页“按标的合并”完整展示
+    universe: dict[str, dict] = {}
+    for code in list(BASE_WEIGHTS) + [c for pool in STRATEGY4_POOLS.values() for c in pool]:
+        if code in universe:
+            continue
+        universe[code] = {
+            "code": code,
+            "alias": ASSET_ALIAS.get(code, code),
+            "name": ASSET_NAMES.get(code, code),
+            "weight": targets.get(code, 0.0),
+        }
+
     total = sum(totals.values())
     return {
         "layers": layers,
         "layer_totals": totals,
         "targets": targets,
+        "universe": sorted(universe.values(), key=lambda x: (-x["weight"], x["code"])),
         "by_category": _by_category(targets),
         "total_position": total,
         "cash": max(0.0, 1.0 - total),

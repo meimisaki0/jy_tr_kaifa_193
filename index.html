@@ -7359,14 +7359,18 @@
 
             lines.push(section("按标的合并"));
             const codes = [];
-            mid.forEach(it => { if (codes.indexOf(it.code) < 0) codes.push(it.code); });
-            short.forEach(it => { if (codes.indexOf(it.code) < 0) codes.push(it.code); });
-            base.forEach(it => { if (codes.indexOf(it.code) < 0) codes.push(it.code); });
-            sweep.forEach(it => { if (codes.indexOf(it.code) < 0) codes.push(it.code); });
-            codes.forEach(code => {
+            const pushCode = c => { if (c && codes.indexOf(c) < 0) codes.push(c); };
+            (nx.universe || []).forEach(it => pushCode(it.code));
+            mid.forEach(it => pushCode(it.code));
+            short.forEach(it => pushCode(it.code));
+            base.forEach(it => pushCode(it.code));
+            sweep.forEach(it => pushCode(it.code));
+            const uni = {};
+            (nx.universe || []).forEach(it => { uni[it.code] = it; });
+            const mergedRows = codes.map(code => {
                 const m = s8Sum(mid, code), s = s8Sum(short, code);
                 const b = s8Sum(base, code), w = s8Sum(sweep, code);
-                const meta = mid.concat(short, base, sweep).filter(x => x.code === code)[0] || {};
+                const meta = uni[code] || mid.concat(short, base, sweep).filter(x => x.code === code)[0] || {};
                 const total = (nx.targets && nx.targets[code] != null) ? nx.targets[code] : (m + s + b + w);
                 let note = "";
                 if (m + s > 0) {
@@ -7377,8 +7381,11 @@
                 }
                 else if (b > 0 && w === 0) note = "（仅底仓，无补仓）";
                 else if (b > 0 && w > 0) note = "（底仓" + s8PctCompact(b) + " + 补仓" + s8PctCompact(w) + "）";
-                lines.push(row((meta.alias || "") + " " + code, s8Pct(total) + note));
+                return { label: (meta.alias || "") + " " + code, total: Number(total) || 0, note: note };
             });
+            // 每天刷新 / 点击“重新生成”都会走到这里：按仓位大小降序，0% 也保留
+            mergedRows.sort((a, b2) => (b2.total - a.total) || (a.label < b2.label ? -1 : a.label > b2.label ? 1 : 0));
+            mergedRows.forEach(r => lines.push(row(r.label, s8Pct(r.total) + r.note)));
             lines.push(row("**次日总仓位**", "**" + s8Pct(nx.total_position) + "**"));
             lines.push(row("现金", s8Pct(nx.cash)));
             return lines.join("\n");
