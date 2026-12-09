@@ -64,6 +64,16 @@ def target_trade_date(now: datetime | None = None) -> date:
     return today
 
 
+def _normalize(df: pd.DataFrame, mapping: dict) -> pd.DataFrame:
+    df = df.rename(columns=mapping)
+    missing = [c for c in KEEP if c not in df.columns]
+    if missing:
+        raise RuntimeError(f"缺少列 {missing}，实际列 {list(df.columns)}")
+    df = df[KEEP].copy()
+    df["date"] = pd.to_datetime(df["date"])
+    return df.sort_values("date").drop_duplicates("date", keep="last")
+
+
 def fetch_tx(code: str, start: date, end: date) -> pd.DataFrame:
     import akshare as ak
 
@@ -76,13 +86,42 @@ def fetch_tx(code: str, start: date, end: date) -> pd.DataFrame:
     )
     if df is None or df.empty:
         raise RuntimeError("腾讯接口返回空数据")
-    df = df.rename(columns={"amount": "amount"})
-    missing = [c for c in KEEP if c not in df.columns]
-    if missing:
-        raise RuntimeError(f"缺少列 {missing}，实际列 {list(df.columns)}")
-    df = df[KEEP].copy()
-    df["date"] = pd.to_datetime(df["date"])
-    return df.sort_values("date").drop_duplicates("date", keep="last")
+    return _normalize(df, {})
+
+
+def fetch_em(code: str, start: date, end: date) -> pd.DataFrame:
+    import akshare as ak
+
+    df = ak.fund_etf_hist_em(
+        symbol=code, period="daily",
+        start_date=start.strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d"),
+        adjust="qfq",
+    )
+    if df is None or df.empty:
+        raise RuntimeError("东方财富接口返回空数据")
+    return _normalize(df, {
+        "日期": "date", "开盘": "open", "收盘": "close",
+        "最高": "high", "最低": "low", "成交量": "volume", "成交额": "amount",
+    })
+
+
+def fetch_sina(code: str, start: date, end: date) -> pd.DataFrame:
+    import akshare as ak
+
+    symbol = ("sh" if code.startswith(("5", "6")) else "sz") + code
+    df = ak.stock_zh_a_hist_sina(
+        symbol=symbol,
+        start_date=start.strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d"),
+        adjust="qfq",
+    )
+    if df is None or df.empty:
+        raise RuntimeError("新浪接口返回空数据")
+    return _normalize(df, {})
+
+
+#: 行情源优先级：腾讯 -> 东方财富 -> 新浪；每个源独立记录成功/失败
+SOURCES = (("tencent", fetch_tx), ("eastmoney", fetch_em), ("sina", fetch_sina))
+SOURCE_LOG: list[dict] = []
 
 
 def update_one(code: str, target: date) -> date:
@@ -98,25 +137,34 @@ def update_one(code: str, target: date) -> date:
     last = valid["date"].max().date()
 
     if last < target:
-        start = last + timedelta(days=1)
         # 往前多取几天，便于校验复权衔接
         probe_start = last - timedelta(days=5)
-        new = fetch_tx(code, probe_start, target)
-        overlap = old.set_index("date").join(
-            new.set_index("date")[["close"]], rsuffix="_tx", how="inner"
-        )
-        if not overlap.empty:
-            diff = (overlap["close"] - overlap["close_tx"]).abs().max()
-            if diff > 0.005:
-                raise RuntimeError(
-                    f"腾讯行情与本地历史不连续（最大收盘差 {diff:.4f}），请人工核对 {code}"
+        errors = []
+        for name, fn in SOURCES:
+            try:
+                new = fn(code, probe_start, target)
+                overlap = valid.set_index("date")[["close"]].join(
+                    new.set_index("date")[["close"]], rsuffix="_new", how="inner"
                 )
-        add = new[new["date"] > pd.Timestamp(last)]
-        if add.empty:
-            raise RuntimeError(f"接口未返回 {last} 之后的行情")
-        merged = pd.concat([old, add], ignore_index=True)
-        merged = merged.drop_duplicates("date", keep="last").sort_values("date")
-        merged.to_csv(path, index=False, encoding="utf-8-sig")
+                if not overlap.empty:
+                    diff = (overlap["close"] - overlap["close_new"]).abs().max()
+                    if diff > 0.005:
+                        raise RuntimeError(f"与本地历史不连续（最大收盘差 {diff:.4f}）")
+                add = new[new["date"] > pd.Timestamp(last)]
+                if add.empty:
+                    raise RuntimeError(f"未返回 {last} 之后的行情")
+                merged = pd.concat([old, add], ignore_index=True)
+                merged = merged.drop_duplicates("date", keep="last").sort_values("date")
+                merged.to_csv(path, index=False, encoding="utf-8-sig")
+                SOURCE_LOG.append({"code": code, "source": name, "ok": True, "error": None})
+                print(f"    [{code}] 补抓 {last}~{target} 使用 {name}")
+                break
+            except Exception as exc:
+                msg = str(exc)[:180]
+                SOURCE_LOG.append({"code": code, "source": name, "ok": False, "error": msg})
+                errors.append(f"{name}={msg}")
+        else:
+            raise RuntimeError("全部行情源都无法补齐数据：" + "；".join(errors))
         time.sleep(0.4)
 
     cur = pd.read_csv(path, parse_dates=["date"])
@@ -151,6 +199,10 @@ def main() -> None:
         print("\n[ERROR] 以下标的拿不到期末日行情，终止，不生成次日仓位：")
         for code, err in failures:
             print(f"  - {code}: {err}")
+        print("\n[行情源明细] 每个源的失败原因（用于定位是限流、断连还是数据未发布）：")
+        for log in SOURCE_LOG:
+            if not log["ok"]:
+                print(f"  - {log['code']} {log['source']}: {log['error']}")
         sys.exit(2)
 
     print("[2/3] 数据齐全，重跑回测并导出")

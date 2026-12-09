@@ -1368,6 +1368,38 @@
             line-height: 1.6;
         }
 
+        .s8-sources {
+            margin: 4px 0 8px;
+            padding: 7px 10px;
+            border: 1px solid var(--bd);
+            border-radius: 8px;
+            background: var(--card2);
+            font-size: 11px;
+            line-height: 1.75;
+        }
+
+        .s8-sources .s8-src-summary {
+            color: var(--muted);
+            margin-bottom: 3px;
+        }
+
+        .s8-sources .s8-src-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 4px 10px;
+            align-items: baseline;
+        }
+
+        .s8-sources .s8-src-name {
+            font-weight: 600;
+            min-width: 58px;
+        }
+
+        .s8-sources .s8-src-ok { color: #22c55e; }
+        .s8-sources .s8-src-bad { color: #ef4444; }
+        .s8-sources .s8-src-meta { color: var(--muted); }
+        .s8-sources .s8-src-err { color: #ef4444; word-break: break-all; }
+
         .s8-stale {
             color: #c62828;
             font-weight: 600;
@@ -3576,6 +3608,7 @@
                 </div>
             </div>
             <div id="s8Warn" class="s8-warn" style="display:none;"></div>
+            <div id="s8Sources" class="s8-sources">行情源状态检测中…</div>
             <div id="s8Output" class="user-memo-preview s8-md-preview">正在读取回测结果…</div>
         </div>
 
@@ -7390,6 +7423,71 @@
             lines.push(row("现金", s8Pct(nx.cash)));
             return lines.join("\n");
         }
+        function s8ShowWarn(text) {
+            const warn = document.getElementById("s8Warn");
+            if (!warn) return;
+            if (text) { warn.style.display = "block"; warn.textContent = text; }
+            else { warn.style.display = "none"; warn.textContent = ""; }
+        }
+        function s8Esc(s) {
+            return String(s == null ? "" : s).replace(/[&<>"]/g,
+                c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+        }
+        /** 每个行情源的实时连接状态：成功/失败、最新数据日期、耗时、失败原因 */
+        function s8RenderSources(st) {
+            const box = document.getElementById("s8Sources");
+            if (!box) return;
+            const list = (st && st.sources) || [];
+            if (!list.length) {
+                box.innerHTML = '<div class="s8-src-summary s8-src-bad">行情源状态不可用：'
+                    + s8Esc((st && st.error) || "接口无返回") + "</div>";
+                return;
+            }
+            const okCount = list.filter(s => s.ok).length;
+            const checked = st.checked_at ? new Date(st.checked_at) : null;
+            const hh = checked && !isNaN(checked) ? checked.toTimeString().slice(0, 8) : "—";
+            let html = '<div class="s8-src-summary">行情源 <b>' + okCount + "/" + list.length
+                + "</b> 连接正常 · 数据期末 <b>" + s8Esc(st.data_end || "—") + "</b>"
+                + " · 应有期末 <b>" + s8Esc(st.expected_end || "—") + "</b>"
+                + " · 当天行情" + (st.quotes_ready_for_expected_end
+                    ? '<span class="s8-src-ok">已发布</span>' : '<span class="s8-src-bad">未发布</span>')
+                + ' · 检查于 ' + s8Esc(hh) + "</div>";
+            list.forEach(s => {
+                html += '<div class="s8-src-row"><span class="s8-src-name">' + s8Esc(s.name) + "</span>"
+                    + (s.ok ? '<span class="s8-src-ok">连接成功</span>' : '<span class="s8-src-bad">连接失败</span>')
+                    + '<span class="s8-src-meta">最新数据 ' + s8Esc(s.latest_date || "—")
+                    + " · " + s8Esc(s.latency_ms) + "ms</span>"
+                    + (s.ok ? "" : '<span class="s8-src-err">' + s8Esc(s.error) + "</span>")
+                    + "</div>";
+            });
+            box.innerHTML = html;
+        }
+        let s8LastStatus = null;
+        async function loadS8Status(force) {
+            const box = document.getElementById("s8Sources");
+            try {
+                const res = await fetch("/api/s8/status" + (force ? "?force=1" : ""), { cache: "no-store" });
+                if (!res.ok) throw new Error("HTTP " + res.status);
+                const st = await res.json();
+                s8LastStatus = st;
+                s8RenderSources(st);
+                if (st.errors && st.errors.length) {
+                    s8ShowWarn(st.errors.join("；")
+                        + (st.stale ? "。请运行 s8_daily.py 更新数据并部署（服务器只读探测，不改写仓位）。" : ""));
+                } else {
+                    s8ShowWarn("");
+                }
+                const stEl = document.getElementById("s8Status");
+                if (stEl) stEl.classList.toggle("s8-stale", !!st.stale);
+                return st;
+            } catch (e) {
+                const message = "行情源状态接口连接失败：" + ((e && e.message) || e)
+                    + "（无法确认行情与仓位是否为最新）";
+                if (box) box.innerHTML = '<div class="s8-src-summary s8-src-bad">' + s8Esc(message) + "</div>";
+                s8ShowWarn(message);
+                return null;
+            }
+        }
         function setS8Status(text) {
             const el = document.getElementById("s8Status");
             if (el) el.textContent = text;
@@ -7416,17 +7514,13 @@
             const expect = s8ExpectedNextDate();
             const warn = document.getElementById("s8Warn");
             const stale = got && got < expect;
-            if (warn) {
-                if (stale) {
-                    warn.style.display = "block";
-                    warn.textContent = "行情未更新：期末只有 " + (end || "—")
-                        + "，算出的次日是 " + got + "，应为 " + expect
-                        + "。说明缺少 " + (end || "期末") + " 之后的收盘行情，"
-                        + "请先运行 s8_daily.py 更新数据后再部署。";
-                } else {
-                    warn.style.display = "none";
-                    warn.textContent = "";
-                }
+            if (stale) {
+                s8ShowWarn("行情未更新：期末只有 " + (end || "—")
+                    + "，算出的次日是 " + got + "，应为 " + expect
+                    + "。说明缺少 " + (end || "期末") + " 之后的收盘行情，"
+                    + "请先运行 s8_daily.py 更新数据后再部署。");
+            } else if (warn && warn.textContent.indexOf("行情未更新") === 0) {
+                s8ShowWarn("");
             }
             const st = document.getElementById("s8Status");
             if (st) st.classList.toggle("s8-stale", !!stale);
@@ -7456,10 +7550,11 @@
             try { document.execCommand("copy"); setS8Status("已复制"); } catch (e) { }
             document.body.removeChild(ta);
         }
-        async function loadS8Output() {
+        async function loadS8Output(forceStatus) {
             const el = document.getElementById("s8Output");
             if (!el) return;
             setS8Status("加载中…");
+            loadS8Status(!!forceStatus);
             try {
                 const res = await fetch("./s8.json?t=" + Date.now(), { cache: "no-store" });
                 if (!res.ok) throw new Error("HTTP " + res.status);
@@ -7481,7 +7576,7 @@
             if (!document.getElementById("s8Card")) return;
             const reload = document.getElementById("s8ReloadBtn");
             const copy = document.getElementById("s8CopyBtn");
-            if (reload) reload.addEventListener("click", loadS8Output);
+            if (reload) reload.addEventListener("click", function () { loadS8Output(true); });
             if (copy) copy.addEventListener("click", function () {
                 if (!s8RawMarkdown) return;
                 if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -7494,6 +7589,14 @@
                 }
             });
             loadS8Output();
+            // 每 60 秒自动刷新行情源状态；收盘后数据过期时同时重拉仓位，页面隐藏时暂停
+            if (!window.__s8StatusTimer) {
+                window.__s8StatusTimer = setInterval(function () {
+                    if (document.hidden) return;
+                    if (s8LastStatus && s8LastStatus.stale) loadS8Output(false);
+                    else loadS8Status(false);
+                }, 60000);
+            }
         }
 
         /* ---- 初始化 ---- */

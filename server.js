@@ -75,6 +75,91 @@ const PORT = process.env.DEPLOY_RUN_PORT || 5000;
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname)));
 
+// ===== S8 行情源实时探测 + 数据新鲜度（只读，不参与仓位计算） =====
+const s8Sources = require('./s8-sources');
+const S8_JSON_PATH = path.join(__dirname, 's8.json');
+
+function s8CnNow() {
+  return new Date(Date.now() + (new Date().getTimezoneOffset() + 480) * 60000);
+}
+function s8Ymd(d) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+function s8PrevWeekday(d) { do { d.setDate(d.getDate() - 1); } while (d.getDay() === 0 || d.getDay() === 6); return d; }
+function s8NextWeekday(d) { do { d.setDate(d.getDate() + 1); } while (d.getDay() === 0 || d.getDay() === 6); return d; }
+/** 收盘后期末应为当天；15:05 前视为上一交易日（与 s8_daily.py 口径一致） */
+function s8ExpectedEnd() {
+  const cn = s8CnNow();
+  const d = new Date(cn.getFullYear(), cn.getMonth(), cn.getDate());
+  const afterClose = cn.getHours() > 15 || (cn.getHours() === 15 && cn.getMinutes() >= 5);
+  if (!afterClose || d.getDay() === 0 || d.getDay() === 6) s8PrevWeekday(d);
+  return s8Ymd(d);
+}
+function s8ReadJson() {
+  try {
+    const data = JSON.parse(require('fs').readFileSync(S8_JSON_PATH, 'utf8'));
+    return { data, error: null };
+  } catch (e) {
+    return { data: null, error: String((e && e.message) || e) };
+  }
+}
+
+app.get('/api/s8/sources', async (req, res) => {
+  try {
+    const payload = await s8Sources.getSources(req.query.code, req.query.force === '1');
+    res.json(Object.assign({ ok: true }, payload));
+  } catch (e) {
+    res.status(502).json({ ok: false, error: String((e && e.message) || e) });
+  }
+});
+
+app.get('/api/s8/status', async (req, res) => {
+  const { data, error } = s8ReadJson();
+  const expectedEnd = s8ExpectedEnd();
+  const expectedNext = s8Ymd(s8NextWeekday(new Date(expectedEnd + 'T00:00:00')));
+  let sourcesPayload = null;
+  try {
+    sourcesPayload = await s8Sources.getSources(req.query.code, req.query.force === '1');
+  } catch (e) {
+    sourcesPayload = { sources: [], ok_count: 0, latest_date: '', error: String((e && e.message) || e) };
+  }
+  const dataEnd = data && data.meta ? data.meta.end : null;
+  const nextDate = data && data.next ? data.next.date : null;
+  const stale = !dataEnd || dataEnd < expectedEnd || nextDate !== expectedNext;
+  const errors = [];
+  if (error) errors.push('s8.json 读取失败：' + error);
+  if (dataEnd && dataEnd < expectedEnd) errors.push('期末行情未更新：只有 ' + dataEnd + '，应为 ' + expectedEnd);
+  if (nextDate && nextDate !== expectedNext) errors.push('次日日期异常：' + nextDate + '，应为 ' + expectedNext);
+  const sourceList = sourcesPayload && Array.isArray(sourcesPayload.sources) ? sourcesPayload.sources : [];
+  if (!sourceList.length) {
+    errors.push('行情源状态不可用' + (sourcesPayload && sourcesPayload.error ? '：' + sourcesPayload.error : ''));
+  }
+  sourceList.forEach(s => {
+    if (!s.ok) {
+      errors.push(s.name + ' 连接失败' + (s.error ? '：' + s.error : ''));
+    } else if (!s.latest_date || s.latest_date < expectedEnd) {
+      errors.push(s.name + ' 当天行情未更新：只有 ' + (s.latest_date || '无数据') + '，应为 ' + expectedEnd);
+    }
+  });
+  const quotesReady = !!(sourcesPayload && sourcesPayload.latest_date >= expectedEnd);
+  if (!quotesReady) errors.push('当天收盘行情尚未发布：应有 ' + expectedEnd + '，请检查各行情源并稍后重试');
+  res.json({
+    ok: errors.length === 0,
+    errors,
+    stale,
+    data_end: dataEnd,
+    next_date: nextDate,
+    expected_end: expectedEnd,
+    expected_next: expectedNext,
+    generated_at: data ? data.generated_at : null,
+    checked_at: new Date().toISOString(),
+    sources: sourcesPayload ? sourcesPayload.sources : [],
+    sources_latest_date: sourcesPayload ? sourcesPayload.latest_date : '',
+    quotes_ready_for_expected_end: quotesReady
+  });
+});
+
+
 // ===== Supabase REST 访问层 =====
 
 function supabaseConfigured() {
