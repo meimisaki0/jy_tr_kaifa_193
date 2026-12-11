@@ -4,23 +4,83 @@
 'use strict';
 
 const SOURCES = [
-    { id: 'tencent', name: '腾讯', secid: c => (c.startsWith('5') || c.startsWith('6') ? 'sh' : 'sz') + c },
-    { id: 'eastmoney', name: '东方财富', secid: c => (c.startsWith('5') || c.startsWith('6') ? '1.' : '0.') + c },
-    { id: 'sina', name: '新浪', secid: c => (c.startsWith('5') || c.startsWith('6') ? 'sh' : 'sz') + c }
+    {
+        id: 'tencent', name: '腾讯',
+        referer: 'https://gu.qq.com/',
+        secid: c => (c.startsWith('5') || c.startsWith('6') ? 'sh' : 'sz') + c,
+        hosts: [
+            'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=',
+            'https://ifzq.gtimg.cn/appstock/app/fqkline/get?param=',
+            'https://proxy.finance.qq.com/ifzqgtimg/appstock/app/fqkline/get?param='
+        ]
+    },
+    {
+        id: 'eastmoney', name: '东方财富',
+        referer: 'https://quote.eastmoney.com/',
+        secid: c => (c.startsWith('5') || c.startsWith('6') ? '1.' : '0.') + c,
+        hosts: [
+            'https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=',
+            'https://82.push2his.eastmoney.com/api/qt/stock/kline/get?secid='
+        ]
+    },
+    {
+        id: 'sina', name: '新浪',
+        referer: 'https://finance.sina.com.cn/',
+        secid: c => (c.startsWith('5') || c.startsWith('6') ? 'sh' : 'sz') + c,
+        hosts: [
+            'https://quotes.sina.cn/cn/api/jsonp_v2.php/x/CN_MarketDataService.getKLineData?symbol=',
+            'https://money.finance.sina.com.cn/quotes_service/api/jsonp_v2.php/x/CN_MarketDataService.getKLineData?symbol='
+        ]
+    }
 ];
+
+/** 把 fetch 的底层原因展开，避免只显示无信息量的 fetch failed */
+function describeError(e) {
+    if (!e) return '未知错误';
+    if (e.name === 'AbortError') return '连接超时(10s)';
+    const parts = [String(e.message || e)];
+    const c = e.cause;
+    if (c) {
+        const detail = [c.code, c.errno, c.syscall, c.hostname].filter(Boolean).join(' ');
+        if (detail) parts.push('[' + detail + ']');
+        else if (c.message) parts.push('[' + c.message + ']');
+    }
+    return parts.join(' ');
+}
+
+/** 依次尝试同一数据源的多个域名，每个域名最多重试 3 次（部分源会随机重置连接）；全部失败时汇总原因 */
+async function tryHosts(hosts, fn) {
+    const fails = [];
+    for (const host of hosts) {
+        let lastError = null;
+        for (let i = 0; i < 3; i++) {
+            try {
+                return await fn(host);
+            } catch (e) {
+                lastError = e;
+            }
+        }
+        const name = host.replace(/^https?:\/\//, '').split('/')[0].split('?')[0];
+        fails.push(name + ' → ' + describeError(lastError));
+    }
+    throw new Error(fails.join('；'));
+}
 
 function ymd(d) {
     return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
 function compact(d) { return ymd(d).replace(/-/g, ''); }
 
-async function httpGet(url, timeoutMs) {
+async function httpGet(url, timeoutMs, referer) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
         const res = await fetch(url, {
             signal: ctrl.signal,
-            headers: { 'User-Agent': 'Mozilla/5.0', 'Referer': 'https://gu.qq.com/' }
+            headers: {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
+                'Referer': referer || 'https://gu.qq.com/'
+            }
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return await res.text();
@@ -40,42 +100,48 @@ const probe = {
     async tencent(code) {
         const end = new Date();
         const start = new Date(end.getTime() - 12 * 86400000);
-        const url = 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param='
-            + SOURCES[0].secid(code) + ',day,' + ymd(start) + ',' + ymd(end) + ',12,qfq';
-        const text = await httpGet(url, 10000);
-        const json = JSON.parse(text);
-        if (json.code !== 0) throw new Error('接口返回 code=' + json.code);
-        const node = json.data[SOURCES[0].secid(code)];
-        const raw = (node && (node.qfqday || node.day)) || [];
-        const rows = raw.map(r => ({ date: r[0], close: Number(r[2]) }));
-        if (!rows.length) throw new Error('返回为空');
-        return tailDatesFromRows(rows);
+        const s = SOURCES[0];
+        const query = s.secid(code) + ',day,' + ymd(start) + ',' + ymd(end) + ',12,qfq';
+        return tryHosts(s.hosts, async host => {
+            const text = await httpGet(host + query, 10000, s.referer);
+            const json = JSON.parse(text);
+            if (json.code !== 0) throw new Error('接口返回 code=' + json.code);
+            const node = json.data && json.data[s.secid(code)];
+            const raw = (node && (node.qfqday || node.day)) || [];
+            const rows = raw.map(r => ({ date: r[0], close: Number(r[2]) }));
+            if (!rows.length) throw new Error('返回为空');
+            return tailDatesFromRows(rows);
+        });
     },
     async eastmoney(code) {
         const end = compact(new Date());
         const start = compact(new Date(Date.now() - 12 * 86400000));
-        const url = 'https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=' + SOURCES[1].secid(code)
-            + '&fields1=f1,f2,f3&fields2=f51,f53&klt=101&fqt=1&beg=' + start + '&end=' + end;
-        const text = await httpGet(url, 10000);
-        const json = JSON.parse(text);
-        const klines = json && json.data && json.data.klines;
-        if (!klines || !klines.length) throw new Error('返回为空或被限流');
-        const rows = klines.map(k => {
-            const p = k.split(',');
-            return { date: p[0], close: Number(p[1]) };
+        const s = SOURCES[1];
+        const query = s.secid(code) + '&fields1=f1,f2,f3&fields2=f51,f53&klt=101&fqt=1&beg=' + start + '&end=' + end;
+        return tryHosts(s.hosts, async host => {
+            const text = await httpGet(host + query, 10000, s.referer);
+            const json = JSON.parse(text);
+            const klines = json && json.data && json.data.klines;
+            if (!klines || !klines.length) throw new Error('返回为空或被限流');
+            const rows = klines.map(k => {
+                const p = k.split(',');
+                return { date: p[0], close: Number(p[1]) };
+            });
+            return tailDatesFromRows(rows);
         });
-        return tailDatesFromRows(rows);
     },
     async sina(code) {
-        const url = 'https://quotes.sina.cn/cn/api/jsonp_v2.php/x/CN_MarketDataService.getKLineData?symbol='
-            + SOURCES[2].secid(code) + '&scale=240&ma=no&datalen=12';
-        const text = await httpGet(url, 10000);
-        const m = text.match(/\((\[.*\])\)/s) || text.match(/=(\[.*\]);?/s);
-        if (!m) throw new Error('返回格式无法解析');
-        const arr = JSON.parse(m[1]);
-        if (!arr.length) throw new Error('返回为空');
-        const rows = arr.map(r => ({ date: r.day, close: Number(r.close) }));
-        return tailDatesFromRows(rows);
+        const s = SOURCES[2];
+        const query = s.secid(code) + '&scale=240&ma=no&datalen=12';
+        return tryHosts(s.hosts, async host => {
+            const text = await httpGet(host + query, 10000, s.referer);
+            const m = text.match(/\((\[.*\])\)/s) || text.match(/=(\[.*\]);?/s);
+            if (!m) throw new Error('返回格式无法解析');
+            const arr = JSON.parse(m[1]);
+            if (!arr.length) throw new Error('返回为空');
+            const rows = arr.map(r => ({ date: r.day, close: Number(r.close) }));
+            return tailDatesFromRows(rows);
+        });
     }
 };
 
@@ -97,7 +163,7 @@ async function probeAll(code) {
                 id: s.id, name: s.name, ok: false,
                 latest_date: null, rows: 0,
                 latency_ms: Date.now() - t0,
-                error: (e && e.name === 'AbortError') ? '连接超时(10s)' : String((e && e.message) || e)
+                error: describeError(e)
             };
         }
     }));

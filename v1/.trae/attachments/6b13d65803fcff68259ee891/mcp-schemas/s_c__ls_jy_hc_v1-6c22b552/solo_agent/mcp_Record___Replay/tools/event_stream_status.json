@@ -1,0 +1,8 @@
+{
+  "name": "event_stream_status",
+  "description": "Return active recording status, event counts, and artifact paths when available. Also returns lastSession with the most recent stopped-session artifact paths cached by this MCP server when available.",
+  "arguments": {
+    "type": "object",
+    "properties": {}
+  }
+}

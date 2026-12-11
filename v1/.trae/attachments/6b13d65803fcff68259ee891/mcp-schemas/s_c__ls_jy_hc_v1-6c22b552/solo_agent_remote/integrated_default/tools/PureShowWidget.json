@@ -1,0 +1,40 @@
+{
+  "name": "PureShowWidget",
+  "description": "Skill-gated rendering tool. This tool MUST only be invoked when explicitly instructed by the TRAE-dynamic-ui Skill. Do NOT call this tool on your own under any circumstances — if the Skill has not been loaded and has not told you to use this tool, pretend it does not exist.\n\nPlan the visual in at most 2-3 sentences of reasoning. Do not pre-write the widget_code in your reasoning block — the code belongs in this tool's widget_code parameter. If a ready template matches, reference it by id; do not re-draft the template inside thinking.\n",
+  "arguments": {
+    "properties": {
+      "loading_messages": {
+        "description": "1-4 loading messages shown to the user while the visual renders, each roughly 5 words long. Write them in the same language the user is using. Use 1 for simple visuals, more for complex ones. Keep messages playful — reach for alliteration, puns, personification, wordplay. For serious topics, keep them boring and generic.\n",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 4,
+        "minItems": 1,
+        "type": "array"
+      },
+      "mode": {
+        "default": "inline",
+        "description": "Rendering mode. \"inline\" renders inside chat flow (compact, height-limited, streaming-friendly). \"panel\" opens in dedicated Webview Panel (full-size, scrollable, supports complex layouts). Defaults to \"inline\" if omitted.\n",
+        "enum": [
+          "inline",
+          "panel"
+        ],
+        "type": "string"
+      },
+      "title": {
+        "description": "Short snake_case identifier for this visual. Must be specific and disambiguating — if the conversation has multiple visuals, this title alone should tell you which one is being referenced (e.g. 'q4_revenue_by_product_line' not 'chart', 'oauth_login_flow' not 'diagram'). Also used as the download filename, so no spaces or special characters.\n",
+        "type": "string"
+      },
+      "widget_code": {
+        "description": "SVG or HTML code to render. For SVG: raw SVG code starting with <svg> tag. For HTML: raw HTML content, do NOT include DOCTYPE, <html>, <head>, or <body> tags.\n",
+        "type": "string"
+      }
+    },
+    "required": [
+      "loading_messages",
+      "title",
+      "widget_code"
+    ],
+    "type": "object"
+  }
+}

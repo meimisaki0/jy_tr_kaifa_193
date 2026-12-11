@@ -1,0 +1,38 @@
+{
+  "name": "event_stream_start",
+  "description": "Start Record & Replay recording on the current supported platform. macOS requires Accessibility and Screen Recording permissions. Starting automatically stops any active recording first and may return previousRecording.",
+  "arguments": {
+    "type": "object",
+    "properties": {
+      "sessionId": {
+        "type": "string"
+      },
+      "sessionRoot": {
+        "type": "string"
+      },
+      "maxDurationSeconds": {
+        "type": "number",
+        "default": 1800
+      },
+      "includeAX": {
+        "type": "boolean",
+        "default": true
+      },
+      "includeKeyboardText": {
+        "type": "boolean",
+        "default": true,
+        "description": "Capture normal typed text as semantic keyboard text while sensitive text remains suppressed. Pass false to opt out of typed-text capture; this does not disable AX or window content."
+      },
+      "captureMode": {
+        "type": "string",
+        "default": "semantic_ax"
+      },
+      "traceId": {
+        "type": "string"
+      },
+      "source": {
+        "type": "string"
+      }
+    }
+  }
+}

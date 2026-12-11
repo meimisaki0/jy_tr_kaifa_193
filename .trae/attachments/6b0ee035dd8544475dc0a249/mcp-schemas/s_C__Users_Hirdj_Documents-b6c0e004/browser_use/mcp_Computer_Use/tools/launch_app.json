@@ -6,7 +6,7 @@
     "properties": {
       "app": {
         "type": "string",
-        "description": "App identifier from list_apps (e.g. 'Microsoft.WindowsCalculator_8wekyb3d8bbwe!App', 'Chrome')."
+        "description": "Exact app_id returned by list_apps, verified absolute executable path, or packaged app AUMID."
       }
     },
     "required": [
