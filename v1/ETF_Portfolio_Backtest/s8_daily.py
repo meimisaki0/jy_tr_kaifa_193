@@ -92,7 +92,10 @@ def fetch_tx(code: str, start: date, end: date) -> pd.DataFrame:
 def fetch_em(code: str, start: date, end: date) -> pd.DataFrame:
     import akshare as ak
 
-    df = ak.fund_etf_hist_em(
+    # LOF（160/161/501 等）与 ETF 是两套不同接口，混用会拿不到数据
+    is_lof = code.startswith(("16", "50"))
+    fn = ak.fund_lof_hist_em if is_lof else ak.fund_etf_hist_em
+    df = fn(
         symbol=code, period="daily",
         start_date=start.strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d"),
         adjust="qfq",
@@ -108,19 +111,39 @@ def fetch_em(code: str, start: date, end: date) -> pd.DataFrame:
 def fetch_sina(code: str, start: date, end: date) -> pd.DataFrame:
     import akshare as ak
 
+    # stock_zh_a_hist_sina 在当前 akshare 版本对所有代码都会抛 Length mismatch，
+    # 改用 fund_etf_hist_sina（返回全量历史，ETF 与 LOF 均可），本地再按区间截取
     symbol = ("sh" if code.startswith(("5", "6")) else "sz") + code
-    df = ak.stock_zh_a_hist_sina(
-        symbol=symbol,
-        start_date=start.strftime("%Y%m%d"), end_date=end.strftime("%Y%m%d"),
-        adjust="qfq",
-    )
+    df = ak.fund_etf_hist_sina(symbol=symbol)
     if df is None or df.empty:
         raise RuntimeError("新浪接口返回空数据")
-    return _normalize(df, {})
+    df = _normalize(df, {})
+    df = df[(df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))]
+    if df.empty:
+        raise RuntimeError("新浪接口未返回该区间数据")
+    return df
 
 
-#: 行情源优先级：腾讯 -> 东方财富 -> 新浪；每个源独立记录成功/失败
-SOURCES = (("tencent", fetch_tx), ("eastmoney", fetch_em), ("sina", fetch_sina))
+def _retry(fn, tries: int = 2, delay: float = 1.0):
+    """同一行情源内部重试，规避偶发超时/连接重置。"""
+    last = None
+    for attempt in range(tries):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            if attempt + 1 < tries:
+                time.sleep(delay)
+    raise last
+
+
+def _attempt(fn, code: str, start: date, end: date) -> pd.DataFrame:
+    return _retry(lambda: fn(code, start, end))
+
+
+#: 行情源优先级：腾讯 -> 新浪 -> 东方财富；每个源独立记录成功/失败
+#: 东财对同一 IP 的限流最重，放在最后，避免前两个源可用时白白触发限流
+SOURCES = (("tencent", fetch_tx), ("sina", fetch_sina), ("eastmoney", fetch_em))
 SOURCE_LOG: list[dict] = []
 
 
@@ -142,9 +165,9 @@ def update_one(code: str, target: date) -> date:
         errors = []
         for name, fn in SOURCES:
             try:
-                new = fn(code, probe_start, target)
+                new = _attempt(fn, code, probe_start, target)
                 overlap = valid.set_index("date")[["close"]].join(
-                    new.set_index("date")[["close"]], rsuffix="_new", how="inner"
+                    new.set_index("date")[["close"]], suffixes=("", "_new"), how="inner"
                 )
                 if not overlap.empty:
                     diff = (overlap["close"] - overlap["close_new"]).abs().max()

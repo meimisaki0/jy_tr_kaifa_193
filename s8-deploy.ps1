@@ -15,19 +15,20 @@ if (-not (Test-Path $cli)) { throw "找不到 trae-deploy CLI：$cli" }
 
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 
-# 云同步运行配置（含密钥，不入库）；没有就从上一次的部署目录取
+# 云同步运行配置（含密钥，不入库）；按仓库 -> 本机固定缓存 -> 上次部署目录 依次查找
 $cfgDst = Join-Path $staging "execution-config.json"
-$cfgSrc = Join-Path $root ".deploy\execution-config.json"
-$cfgPrevious = Join-Path $previousStaging "execution-config.json"
-if (Test-Path $cfgSrc) {
-    Copy-Item $cfgSrc $cfgDst -Force
-} elseif (Test-Path $cfgPrevious) {
-    Copy-Item $cfgPrevious $cfgDst -Force
-} else {
-    $legacy = Join-Path $env:TEMP "trae-deploy-s8-v40\execution-config.json"
-    if (Test-Path $legacy) { Copy-Item $legacy $cfgDst -Force }
-    else { throw "缺少 execution-config.json（云同步配置），无法部署" }
+$cfgCandidates = @(
+    (Join-Path $root ".deploy\execution-config.json"),
+    (Join-Path $env:TEMP "trae-s8-execution-config.json"),
+    (Join-Path $previousStaging "execution-config.json"),
+    (Join-Path $env:TEMP "trae-deploy-s8-v40\execution-config.json")
+)
+$cfgFound = $cfgCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $cfgFound) {
+    throw "缺少 execution-config.json（云同步配置），无法部署。请放到 $($cfgCandidates[1])"
 }
+Copy-Item $cfgFound $cfgDst -Force
+Write-Host "[deploy] 运行配置来自 $cfgFound"
 
 # 站点文件；s8-sources.js 必须一起打包，否则服务器 require 失败
 $files = @("index.html", "server.js", "s8-sources.js", "s8.json", "sw.js",
@@ -79,8 +80,8 @@ $env:TRAE_REGION = "cn"
 Write-Host "[deploy] 创建部署 (site=$SiteId) ..."
 $createArgs = @(
     "deployments", "create", "--site-id", $SiteId,
-    "--title", "193开发 - S8多行情源实时状态与强报错",
-    "--description", "Source: jy_tr_kaifa_193. 接入腾讯、东财、新浪行情探测，网页实时显示各源状态；任一源异常、数据过期或当天行情未发布均醒目报错；缓存 pos-mgr-v42。",
+    "--title", "193开发 - S8三源探测加固与12-10期末数据",
+    "--description", "Source: jy_tr_kaifa_193. 腾讯/东财/新浪各加备用域名与重试并展开底层错误码；新浪改用 fund_etf_hist_sina，LOF 走东财 LOF 接口；s8.json 更新为期末 2026-12-10、次日 2026-12-11。",
     "--type", "function-web", "--source-dir", $staging,
     "--execution-config", $cfgDst, "--app-tags", "123,234"
 )

@@ -28,8 +28,16 @@ try {
     if ($Date) { $arguments += @("--date", $Date) }
     Log "开始更新：$($arguments -join ' ')"
     Push-Location $bt
-    try { $out = & $py @arguments 2>&1 | Out-String } finally { Pop-Location }
-    $code = $LASTEXITCODE
+    $previousEap = $ErrorActionPreference
+    try {
+        # Python 的 akshare 会把警告写到 stderr，不能让 PowerShell 当成终止错误
+        $ErrorActionPreference = "Continue"
+        $out = (& $py @arguments 2>&1 | Out-String)
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousEap
+        Pop-Location
+    }
     $out.TrimEnd() | Tee-Object -FilePath $log -Append
     if ($code -ne 0) {
         Log "ERROR 行情更新失败（退出码 $code），未生成新仓位，未部署。请查看上方各行情源失败原因。"
