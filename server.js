@@ -267,11 +267,42 @@ function s8PythonEnv() {
   return env;
 }
 
+// 镜像依次回退：容器网络对不同源的可达性差异很大
+const S8_PIP_INDEXES = [
+  'https://mirrors.aliyun.com/pypi/simple/',
+  'https://mirrors.cloud.tencent.com/pypi/simple/',
+  'https://pypi.org/simple/',
+];
+
+function s8PipOnce(fs, index) {
+  return new Promise((resolve) => {
+    const { spawn } = require('child_process');
+    const pipEnv = s8PythonEnv();
+    pipEnv.PYTHONUNBUFFERED = '1'; pipEnv.PIP_DEFAULT_TIMEOUT = '20'; pipEnv.PIP_RETRIES = '1'; pipEnv.PIP_PROGRESS_BAR = 'off';
+    const args = ['-m', 'pip', 'install', '--no-cache-dir', '--target', S8_PYLIBS, '-r', S8_REQ_FILE];
+    if (index) args.push('-i', index, '--trusted-host', String(index).replace(/^https?:\/\//, '').split('/')[0]);
+    const child = spawn('python3', args, { env: pipEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    const killTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) { /* ignore */ } }, 240000);
+    let out = '', err = '';
+    const upd = () => { s8RunState.deps_stdout = ('[index=' + (index || 'default') + ']\n' + out + '\n[stderr]\n' + err).slice(-3000); };
+    child.stdout.on('data', d => { out += d.toString(); upd(); });
+    child.stderr.on('data', d => { err += d.toString(); upd(); });
+    child.on('error', (e) => {
+      clearTimeout(killTimer);
+      resolve({ ok: false, error: 'spawn pip 失败: ' + e.message, out, err });
+    });
+    child.on('close', (code) => {
+      clearTimeout(killTimer);
+      resolve({ ok: code === 0, code, out, err });
+    });
+  });
+}
+
 let pipDepsPromise = null;
 function s8EnsurePipDeps() {
   if (pipDepsPromise) return pipDepsPromise;
   s8RunState.deps_installing = true;
-  pipDepsPromise = new Promise((resolve) => {
+  pipDepsPromise = (async () => {
     const fs = require('fs');
     const crypto = require('crypto');
     let reqHash = '';
@@ -281,44 +312,29 @@ function s8EnsurePipDeps() {
       s8RunState.deps_installing = false;
       s8RunState.deps_ok = true;
       process.env.PYTHONPATH = s8PythonEnv().PYTHONPATH || process.env.PYTHONPATH;
-      return resolve({ ok: true, cached: true });
+      return { ok: true, cached: true };
     }
-    const { spawn } = require('child_process');
-    try { fs.mkdirSync(S8_PYLIBS, { recursive: true }); } catch { /* ignore */ }
-    const pipEnv = s8PythonEnv();
-    pipEnv.PYTHONUNBUFFERED = '1'; pipEnv.PIP_DEFAULT_TIMEOUT = '30'; pipEnv.PIP_RETRIES = '2'; pipEnv.PIP_PROGRESS_BAR = 'off';
-    const child = spawn('python3', ['-m', 'pip', 'install', '--no-cache-dir', '--target', S8_PYLIBS, '-r', S8_REQ_FILE], {
-      env: pipEnv, stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    const pipKillTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) { /* ignore */ } }, 300000);
-    let out = '', err = '';
-    const upd = () => { s8RunState.deps_stdout = (out + '\n[stderr]\n' + err).slice(-3000); };
-    child.stdout.on('data', d => { out += d.toString(); upd(); });
-    child.stderr.on('data', d => { err += d.toString(); upd(); });
-    child.on('error', (e) => {
-      clearTimeout(pipKillTimer);
-      s8RunState.deps_installing = false; s8RunState.deps_ok = false;
-      s8RunState.deps_error = 'spawn pip 失败: ' + e.message;
-      s8RunState.deps_stdout = (out + '\n' + err).slice(-3000);
-      resolve({ ok: false, error: s8RunState.deps_error });
-    });
-    child.on('close', (code) => {
-      clearTimeout(pipKillTimer);
-      s8RunState.deps_installing = false;
-      if (code === 0) {
+    const tried = [];
+    for (const index of S8_PIP_INDEXES) {
+      try { fs.rmSync(S8_PYLIBS, { recursive: true, force: true }); } catch { /* ignore */ }
+      try { fs.mkdirSync(S8_PYLIBS, { recursive: true }); } catch { /* ignore */ }
+      const r = await s8PipOnce(fs, index);
+      if (r.ok) {
         try { fs.writeFileSync(marker, reqHash); } catch { /* ignore */ }
+        s8RunState.deps_installing = false;
         s8RunState.deps_ok = true; s8RunState.deps_error = null;
-        s8RunState.deps_stdout = (out + '\n' + err).slice(-3000);
+        s8RunState.deps_stdout = ('[success via ' + index + ']\n' + r.out + '\n' + r.err).slice(-3000);
         process.env.PYTHONPATH = s8PythonEnv().PYTHONPATH || process.env.PYTHONPATH;
-        resolve({ ok: true, cached: false });
-      } else {
-        s8RunState.deps_ok = false;
-        s8RunState.deps_error = code === null ? 'pip install 超时被杀' : ('pip install 退出码 ' + code);
-        s8RunState.deps_stdout = (out + '\n[stderr]\n' + err).slice(-3000);
-        resolve({ ok: false, error: s8RunState.deps_error, stdout: out.slice(-2000), stderr: err.slice(-1500) });
+        return { ok: true, cached: false, index };
       }
-    });
-  });
+      tried.push(index + ' → ' + String(r.err || r.error || '').trim().split('\n').slice(-1)[0].slice(0, 220));
+    }
+    s8RunState.deps_installing = false;
+    s8RunState.deps_ok = false;
+    s8RunState.deps_error = '所有 pip 源均失败：\n' + tried.join('\n');
+    pipDepsPromise = null; // 允许下次定时检查重试
+    return { ok: false, error: s8RunState.deps_error };
+  })();
   return pipDepsPromise;
 }
 

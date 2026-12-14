@@ -1,9 +1,11 @@
 """S8 策略回测引擎（网站集成版）。
 
-对外只暴露三个函数：
-    run(monthly_mdd_threshold=None) -> dict   # 完整 JSON 载荷
-    run_variant(name) -> dict                 # s8 / s8-4 / s8-6 / s8-8
-    latest_only() -> dict                     # 只返回最新持仓 + 次日目标（轻量）
+网站单文件策略插槽：替换本文件即可更换策略，入口依赖 CODES 与 run()。
+对外接口：
+    CODES = [...]                             # 日报需要补齐行情的 6 位标的代码
+    run() -> dict                             # 完整 JSON 载荷；期末日从 S8_END_DATE 读取
+    run_variant(name) -> dict                 # s8 / s8-4 / s8-6 / s8-8（可选）
+    latest_only() -> dict                     # 只返回最新持仓 + 次日目标（可选）
 
 不依赖任何 _tmp_* 脚本，只依赖 config / strategy4 / metrics / signals。
 
@@ -42,6 +44,7 @@ from strategy4 import (
 )
 
 # ---------------------------------------------------------------- 常量
+CODES = list(ASSETS)                 # 单文件策略插槽：日报需要补齐行情的标的
 BASE = STRATEGY4_BASE_CODE          # 513100 纳指
 FEE = "501225"                      # 费半
 BASE_WEIGHTS = {BASE: 0.20, FEE: 0.30}

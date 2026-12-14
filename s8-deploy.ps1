@@ -108,8 +108,8 @@ $env:TRAE_REGION = "cn"
 Write-Host "[deploy] 创建部署 (site=$SiteId) ..."
 $createArgs = @(
     "deployments", "create", "--site-id", $SiteId,
-    "--title", "193开发 - S8后端自动刷新",
-    "--description", "Source: jy_tr_kaifa_193. 后端容器内置 Python3.9+pandas+akshare，开机与每10分钟自动运行 s8_daily.py 刷新 s8.json（行情缺失/异常以错误暴露，不静默成功）；打包 s8py 源码+原始行情到 dist，依赖 pip --target dist/pylibs；新增 /api/s8/probe、/api/s8/refresh、/api/s8/autorun；/s8.json 改为从可写 tmp 提供。dev only，禁止生产站。",
+    "--title", "193开发 - 单文件策略热替换",
+    "--description", "Source: jy_tr_kaifa_193. s8_daily.py 通过统一契约动态加载单个回测文件，默认 s8_engine.py，可用 S8_STRATEGY_FILE 指定其他文件；策略声明 CODES 并实现 run()，输出严格校验，失败不覆盖旧数据。前端按 strategy 动态显示标题，无 layers 时降级为通用 targets 表。保留后端开机/定时自动刷新与云同步。dev only，禁止生产站。",
     "--type", "function-web", "--source-dir", $staging,
     "--execution-config", $cfgDst, "--app-tags", "123,234"
 )

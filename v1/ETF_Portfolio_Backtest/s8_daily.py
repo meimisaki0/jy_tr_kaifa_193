@@ -1,22 +1,25 @@
-"""每日更新 S8 回测数据并导出次日目标仓位。
+"""每日更新当前策略的回测数据并导出次日目标仓位。
+
+策略是单个可替换 Python 文件，默认加载同目录 s8_engine.py；也可通过
+S8_STRATEGY_FILE 指定其他文件。策略须声明 CODES 并实现 run()，期末日通过
+S8_END_DATE 传入。只替换策略文件即可，无需修改日报、Node 服务或前端。
 
 流程：
     1. 确定目标交易日（今日 15:05 后取今日，否则取上一个工作日）
-    2. 检查 data/raw 里 S8 全部标的是否已有目标交易日行情；
-       缺失的按 腾讯 -> 新浪 -> 东财 -> 手动补数 顺序补齐（只追加新增行，不改历史）
-    3. 只要有一个标的拿不到目标日收盘价 -> 报错退出（不生成数据）；
-       此时可在 data/manual_quotes.json 人工填写该标的的目标日 open/close 后重跑
-    4. 以目标日为期末重跑 s8_export，输出 web/s8.json（次日 = 目标日的下一个工作日）
+    2. 按策略 CODES 检查并补齐行情，任一标的缺失即报错且不发布新数据
+    3. 调用策略 run()，校验最小输出契约后写 web/s8.json
 
 用法：
-    python s8_daily.py                      # 更新到今天并导出
+    python s8_daily.py                      # 默认 S8，更新到今天并导出
     python s8_daily.py --date 20261208      # 指定期末日
     python s8_daily.py --also-copy ..\\..\\s8.json   # 同时复制到网站根目录
 """
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import math
 import os
 import shutil
 import sys
@@ -33,14 +36,74 @@ MANUAL_PATH = BASE_DIR / "data" / "manual_quotes.json"
 KEEP = ["date", "open", "close", "high", "low", "volume", "amount"]
 
 
-def s8_codes() -> list[str]:
-    from config import STRATEGY4_BASE_CODE, STRATEGY4_EXTRA_CODES, STRATEGY4_POOLS
+def load_strategy():
+    """加载单个回测文件；默认插槽为 s8_engine.py，也可用 S8_STRATEGY_FILE 指定路径。"""
+    configured = os.environ.get("S8_STRATEGY_FILE", "s8_engine.py")
+    path = Path(configured)
+    if not path.is_absolute():
+        path = BASE_DIR / path
+    path = path.resolve()
+    if not path.is_file():
+        raise RuntimeError(f"策略文件不存在：{path}")
 
-    return list(dict.fromkeys(
-        [c for pool in STRATEGY4_POOLS.values() for c in pool]
-        + [STRATEGY4_BASE_CODE]
-        + list(STRATEGY4_EXTRA_CODES)
-    ))
+    spec = importlib.util.spec_from_file_location("_active_backtest_strategy", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"无法加载策略文件：{path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        sys.modules.pop(spec.name, None)
+        raise
+
+    codes = getattr(module, "CODES", None)
+    if not isinstance(codes, (list, tuple)) or not codes:
+        raise RuntimeError("策略文件必须声明非空 CODES = ['6位标的代码', ...]")
+    codes = list(dict.fromkeys(str(code) for code in codes))
+    if any(len(code) != 6 or not code.isdigit() for code in codes):
+        raise RuntimeError(f"策略 CODES 含非法标的代码：{codes}")
+    if not callable(getattr(module, "run", None)):
+        raise RuntimeError("策略文件必须实现 run() -> dict")
+    return module, codes
+
+
+def validate_payload(data, target: date, strategy) -> date:
+    """校验跨策略最小输出契约，异常时拒绝发布，保留上一份可用数据。"""
+    if not isinstance(data, dict):
+        raise RuntimeError("策略 run() 必须返回 dict")
+    try:
+        end = date.fromisoformat(data["meta"]["end"])
+        next_value = data["next"]
+        got_next = date.fromisoformat(next_value["date"])
+        targets = next_value["targets"]
+        total = float(next_value["total_position"])
+        cash = float(next_value["cash"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError(f"策略输出缺少有效字段：{exc}") from exc
+    if end != target:
+        raise RuntimeError(f"期末日期异常：得到 {end}，应为 {target}")
+
+    next_day = getattr(strategy, "next_trading_day", None)
+    if callable(next_day):
+        expected_next = next_day(pd.Timestamp(target)).date()
+    else:
+        expected_next = next_weekday(target)
+    if got_next != expected_next:
+        raise RuntimeError(f"次日日期异常：得到 {got_next}，应为 {expected_next}")
+
+    if not isinstance(targets, dict) or not targets:
+        raise RuntimeError("next.targets 必须是非空 {标的代码: 仓位} 字典")
+    for code, value in targets.items():
+        weight = float(value)
+        if not math.isfinite(weight) or weight < 0 or weight > 1:
+            raise RuntimeError(f"标的 {code} 仓位非法：{value}")
+    target_sum = sum(float(value) for value in targets.values())
+    if not math.isfinite(total) or abs(total - target_sum) > 1e-6:
+        raise RuntimeError(f"次日总仓位与标的明细不一致：{total} != {target_sum}")
+    if total > 1 + 1e-6 or not math.isfinite(cash) or abs(cash - (1 - total)) > 1e-6:
+        raise RuntimeError(f"总仓位/现金非法：total={total}, cash={cash}")
+    return expected_next
 
 
 def prev_weekday(d: date) -> date:
@@ -251,10 +314,14 @@ def main() -> None:
         datetime.strptime(args.date, "%Y%m%d").date() if args.date else target_trade_date()
     )
     os.environ["S8_END_DATE"] = target.strftime("%Y%m%d")
-    print(f"[1/3] 期末交易日 = {target}")
+    try:
+        strategy, codes = load_strategy()
+    except Exception as exc:
+        raise SystemExit(f"[ERROR] 策略加载失败：{exc}") from exc
+    print(f"[1/3] 期末交易日 = {target}；策略文件 = {strategy.__file__}")
 
     failures = []
-    for code in s8_codes():
+    for code in codes:
         try:
             update_one(code, target)
             print(f"  [OK] {code} {target} 行情就绪")
@@ -276,19 +343,9 @@ def main() -> None:
         sys.exit(2)
 
     print("[2/3] 数据齐全，重跑回测并导出")
-    from s8_engine import run, next_trading_day  # noqa: PLC0415
-
-    data = run(monthly_mdd_threshold=None, with_trades=False, with_positions=True)
+    data = strategy.run()
+    validate_payload(data, target, strategy)
     data["generated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
-
-    expect_next = next_trading_day(pd.Timestamp(target)).date()
-    got_next = date.fromisoformat(data["next"]["date"])
-    if got_next != expect_next:
-        raise SystemExit(
-            f"[ERROR] 次日日期异常：得到 {got_next}，应为 {expect_next}"
-        )
-
-    import json
 
     SITE_JSON.parent.mkdir(parents=True, exist_ok=True)
     with SITE_JSON.open("w", encoding="utf-8") as fh:

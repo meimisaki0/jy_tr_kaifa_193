@@ -3653,7 +3653,7 @@
         <!-- S8 回测输出 -->
         <div class="card" id="s8Card">
             <div class="hist-head">
-                <div class="hist-title">回测输出（S8 次日目标） <span class="hist-sub" id="s8Status">加载中…</span></div>
+                <div class="hist-title"><span id="s8Title">回测输出（S8 次日目标）</span> <span class="hist-sub" id="s8Status">加载中…</span></div>
                 <div class="hist-actions">
                     <button type="button" class="btn btn-sm" id="s8ReloadBtn">重新生成</button>
                     <button type="button" class="btn btn-sm btn-primary" id="s8CopyBtn">复制</button>
@@ -7409,6 +7409,28 @@
             const section = k => "| **" + k + "** |  |";
             const blank = () => "|  |  |";
 
+            const hasLayers = ["base", "sweep", "mid", "short"].some(k => Array.isArray(layers[k]));
+            if (!hasLayers) {
+                const targets = nx.targets || {};
+                const universe = {};
+                (nx.universe || []).forEach(it => { universe[it.code] = it; });
+                const latestPositions = (data.latest && data.latest.positions) || {};
+                const rows = Object.keys(targets).map(code => {
+                    const meta = universe[code] || latestPositions[code] || {};
+                    return { code: code, label: ((meta.alias || meta.name || "") + " " + code).trim(), weight: Number(targets[code]) || 0 };
+                });
+                rows.sort((a, b2) => (b2.weight - a.weight) || (a.code < b2.code ? -1 : a.code > b2.code ? 1 : 0));
+                lines.push(row("期末日期（已收盘）", (data.meta && data.meta.end) || "—"));
+                lines.push(row("期末日期次日", nx.date || "—"));
+                lines.push("| --- | --- |");
+                lines.push(blank());
+                lines.push(section("次日目标仓位"));
+                rows.forEach(it => lines.push(row(it.label, s8Pct(it.weight))));
+                lines.push(row("**次日总仓位**", "**" + s8Pct(nx.total_position) + "**"));
+                lines.push(row("现金", s8Pct(nx.cash)));
+                return lines.join("\n");
+            }
+
             lines.push(row("期末日期（已收盘）", (data.meta && data.meta.end) || "—"));
             lines.push(row("期末日期次日", nx.date || "—"));
             lines.push("| --- | --- |");
@@ -7637,6 +7659,11 @@
                 const res = await fetch("./s8.json?t=" + Date.now(), { cache: "no-store" });
                 if (!res.ok) throw new Error("HTTP " + res.status);
                 const data = await res.json();
+                const title = document.getElementById("s8Title");
+                if (title) {
+                    const strategyName = data.strategy || (data.meta && data.meta.name) || "未命名策略";
+                    title.textContent = "回测输出（" + strategyName + " 次日目标）";
+                }
                 const fresh = s8CheckFresh(data);
                 s8RawMarkdown = buildS8Text(data);
                 s8RenderMarkdown(s8RawMarkdown);
