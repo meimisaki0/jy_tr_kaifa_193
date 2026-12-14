@@ -75,6 +75,20 @@ POOL_LABEL = {"N": "纳指池", "K": "A股科技池", "O": "原油池", "A": "�
 
 
 # ---------------------------------------------------------------- 基础工具
+
+#: A股法定休市日（ISO yyyy-mm-dd）。"次日"会跳过周末与这里登记的日期，落到下一个交易日。
+#: 维护时按年份把交易所公告的休市日加进来即可（不含周末，周末自动跳过）。
+TRADING_HOLIDAYS: set[str] = set()
+
+
+def next_trading_day(ts) -> pd.Timestamp:
+    """从 ts 的下一天起，跳过周末与法定休市日，返回下一个交易日。"""
+    d = ts + pd.Timedelta(days=1)
+    while d.weekday() >= 5 or d.date().isoformat() in TRADING_HOLIDAYS:
+        d += pd.Timedelta(days=1)
+    return d
+
+
 def _fee(value: float) -> float:
     if value <= 0:
         return 0.0
@@ -575,7 +589,7 @@ def run(
             "name": "策略S8_费半过滤补仓" if name == "S8" else f"策略{name}",
             "start": dates[0].date().isoformat(),
             "end": last.date().isoformat(),
-            "next_date": (last + pd.Timedelta(days=1)).date().isoformat(),
+            "next_date": next_trading_day(last).date().isoformat(),
             "trading_days": int(len(dates)),
             "initial_capital": float(INITIAL_CAPITAL),
             "final_nav": nav_last,
@@ -608,7 +622,7 @@ def run(
             "layers": res["sleeves_last"],
         },
         "next": {
-            "date": (last + pd.Timedelta(days=1)).date().isoformat(),
+            "date": next_trading_day(last).date().isoformat(),
             "gate_on": gate_last,
             "fee_scale": fee_last,
             **nxt,

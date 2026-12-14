@@ -1405,6 +1405,58 @@
             font-weight: 600;
         }
 
+        .s8-manual {
+            margin: 0 0 8px;
+            border: 1px dashed var(--bd-hi);
+            border-radius: 8px;
+            padding: 6px 10px;
+            font-size: 11px;
+            color: var(--muted);
+        }
+
+        .s8-manual summary {
+            cursor: pointer;
+            color: var(--accent2);
+        }
+
+        .s8-manual-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 6px;
+            margin-top: 6px;
+        }
+
+        .s8-manual-grid input {
+            height: 36px;
+            background: var(--card2);
+            border: 1px solid var(--bd);
+            border-radius: 6px;
+            color: var(--txt);
+            padding: 0 8px;
+            font-size: 13px;
+            width: 100%;
+        }
+
+        .s8-manual-list {
+            margin-top: 6px;
+            color: var(--txt);
+            word-break: break-all;
+        }
+
+        .s8-manual-list button {
+            margin-left: 6px;
+            color: #ef4444;
+            background: none;
+            border: none;
+            cursor: pointer;
+            font-size: 11px;
+        }
+
+        .s8-manual-tip {
+            margin-top: 6px;
+            line-height: 1.6;
+        }
+
         .visually-hidden {
             position: absolute;
             width: 1px;
@@ -3609,6 +3661,22 @@
             </div>
             <div id="s8Warn" class="s8-warn" style="display:none;"></div>
             <div id="s8Sources" class="s8-sources">行情源状态检测中…</div>
+            <details class="s8-manual" id="s8Manual">
+                <summary>手动补数（所有行情源失败 / 数据不可靠时使用）</summary>
+                <div class="s8-manual-grid">
+                    <input id="s8mCode" placeholder="标的代码，如 160723" inputmode="numeric" maxlength="6">
+                    <input id="s8mDate" type="date">
+                    <input id="s8mOpen" placeholder="开盘价（必填）" inputmode="decimal">
+                    <input id="s8mClose" placeholder="收盘价（必填）" inputmode="decimal">
+                    <button type="button" class="btn btn-sm" id="s8mAdd">加入清单</button>
+                    <button type="button" class="btn btn-sm btn-primary" id="s8mDownload">下载 manual_quotes.json</button>
+                </div>
+                <div id="s8mList" class="s8-manual-list"></div>
+                <div class="s8-manual-tip">
+                    下载后覆盖到 v1\ETF_Portfolio_Backtest\data\manual_quotes.json，再运行 s8-update.ps1。
+                    仅在腾讯/新浪/东财全部失败或数据被判定不可靠时才会采用；手动数据同样与本地历史校验，填错会被拒绝。
+                </div>
+            </details>
             <div id="s8Output" class="user-memo-preview s8-md-preview">正在读取回测结果…</div>
         </div>
 
@@ -7434,6 +7502,13 @@
                 c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
         }
         /** 每个行情源的实时连接状态：成功/失败、最新数据日期、耗时、失败原因 */
+        function s8IsIntraday(dateStr) {
+            if (!dateStr) return false;
+            const now = new Date();
+            const cn = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60000);
+            const afterClose = cn.getHours() > 15 || (cn.getHours() === 15 && cn.getMinutes() >= 5);
+            return dateStr === s8Ymd(cn) && !afterClose;
+        }
         function s8RenderSources(st) {
             const box = document.getElementById("s8Sources");
             if (!box) return;
@@ -7449,13 +7524,15 @@
             let html = '<div class="s8-src-summary">行情源 <b>' + okCount + "/" + list.length
                 + "</b> 连接正常 · 数据期末 <b>" + s8Esc(st.data_end || "—") + "</b>"
                 + " · 应有期末 <b>" + s8Esc(st.expected_end || "—") + "</b>"
-                + " · 当天行情" + (st.quotes_ready_for_expected_end
+                + " · 应有期末行情" + (st.quotes_ready_for_expected_end
                     ? '<span class="s8-src-ok">已发布</span>' : '<span class="s8-src-bad">未发布</span>')
                 + ' · 检查于 ' + s8Esc(hh) + "</div>";
             list.forEach(s => {
+                const intraday = s.ok && s8IsIntraday(s.latest_date);
                 html += '<div class="s8-src-row"><span class="s8-src-name">' + s8Esc(s.name) + "</span>"
                     + (s.ok ? '<span class="s8-src-ok">连接成功</span>' : '<span class="s8-src-bad">连接失败</span>')
                     + '<span class="s8-src-meta">最新数据 ' + s8Esc(s.latest_date || "—")
+                    + (intraday ? "（盘中，日K未收盘）" : "")
                     + " · " + s8Esc(s.latency_ms) + "ms</span>"
                     + (s.ok ? "" : '<span class="s8-src-err">' + s8Esc(s.error) + "</span>")
                     + "</div>";
@@ -7473,7 +7550,8 @@
                 s8RenderSources(st);
                 if (st.errors && st.errors.length) {
                     s8ShowWarn(st.errors.join("；")
-                        + (st.stale ? "。请运行 s8_daily.py 更新数据并部署（服务器只读探测，不改写仓位）。" : ""));
+                        + (st.stale ? "。请运行 s8_daily.py 更新数据并部署（服务器只读探测，不改写仓位）。" : "")
+                        + "。若全部行情源失效，可用下方「手动补数」生成 manual_quotes.json 后运行 s8-update.ps1。");
                 } else {
                     s8ShowWarn("");
                 }
@@ -7572,6 +7650,69 @@
                 setS8Status("加载失败");
             }
         }
+        /* ---- S8 手动补数：所有行情源失败时生成 manual_quotes.json ---- */
+        const S8_MANUAL_KEY = "s8ManualQuotesV1";
+        function s8mRead() {
+            try { return JSON.parse(localStorage.getItem(S8_MANUAL_KEY) || "{}"); }
+            catch (e) { return {}; }
+        }
+        function s8mRender() {
+            const box = document.getElementById("s8mList");
+            if (!box) return;
+            const data = s8mRead();
+            const codes = Object.keys(data);
+            if (!codes.length) { box.textContent = "清单为空"; return; }
+            box.innerHTML = codes.map(function (code) {
+                const r = data[code];
+                return "<div>" + s8Esc(code + " " + r.date + " 开 " + r.open + " 收 " + r.close)
+                    + '<button type="button" data-code="' + s8Esc(code) + '">删除</button></div>';
+            }).join("");
+            Array.prototype.forEach.call(box.querySelectorAll("button[data-code]"), function (btn) {
+                btn.addEventListener("click", function () {
+                    const d = s8mRead();
+                    delete d[btn.getAttribute("data-code")];
+                    localStorage.setItem(S8_MANUAL_KEY, JSON.stringify(d));
+                    s8mRender();
+                });
+            });
+        }
+        function s8ManualInit() {
+            const add = document.getElementById("s8mAdd");
+            const dl = document.getElementById("s8mDownload");
+            const dateInput = document.getElementById("s8mDate");
+            if (!add || !dl || !dateInput) return;
+            if (!dateInput.value) {
+                dateInput.value = (s8LastStatus && s8LastStatus.expected_end) || s8Ymd(new Date());
+            }
+            add.addEventListener("click", function () {
+                const code = (document.getElementById("s8mCode").value || "").trim();
+                const dt = (dateInput.value || "").trim();
+                const open = Number(document.getElementById("s8mOpen").value);
+                const close = Number(document.getElementById("s8mClose").value);
+                if (!/^\d{6}$/.test(code)) { setS8Status("手动补数：代码需为 6 位数字"); return; }
+                if (!/^\d{4}-\d{2}-\d{2}$/.test(dt)) { setS8Status("手动补数：请选择行情日期"); return; }
+                if (!(open > 0) || !(close > 0)) { setS8Status("手动补数：开盘价/收盘价必须为大于 0 的数字"); return; }
+                const d = s8mRead();
+                d[code] = { date: dt, open: open, close: close };
+                localStorage.setItem(S8_MANUAL_KEY, JSON.stringify(d));
+                s8mRender();
+                setS8Status("已加入手动补数清单：" + code);
+            });
+            dl.addEventListener("click", function () {
+                const d = s8mRead();
+                if (!Object.keys(d).length) { setS8Status("手动补数清单为空"); return; }
+                const blob = new Blob([JSON.stringify(d, null, 2)], { type: "application/json" });
+                const a = document.createElement("a");
+                a.href = URL.createObjectURL(blob);
+                a.download = "manual_quotes.json";
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+                setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+                setS8Status("已下载 manual_quotes.json：放入 v1\\ETF_Portfolio_Backtest\\data\\ 后运行 s8-update.ps1");
+            });
+            s8mRender();
+        }
         function initS8Panel() {
             if (!document.getElementById("s8Card")) return;
             const reload = document.getElementById("s8ReloadBtn");
@@ -7588,6 +7729,7 @@
                     s8CopyFallback();
                 }
             });
+            s8ManualInit();
             loadS8Output();
             // 每 60 秒自动刷新行情源状态；收盘后数据过期时同时重拉仓位，页面隐藏时暂停
             if (!window.__s8StatusTimer) {

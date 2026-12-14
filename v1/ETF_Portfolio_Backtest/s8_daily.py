@@ -3,8 +3,9 @@
 流程：
     1. 确定目标交易日（今日 15:05 后取今日，否则取上一个工作日）
     2. 检查 data/raw 里 S8 全部标的是否已有目标交易日行情；
-       缺失的用腾讯接口补齐（只追加新增行，不改历史）
-    3. 只要有一个标的拿不到目标日收盘价 -> 报错退出（不生成数据）
+       缺失的按 腾讯 -> 新浪 -> 东财 -> 手动补数 顺序补齐（只追加新增行，不改历史）
+    3. 只要有一个标的拿不到目标日收盘价 -> 报错退出（不生成数据）；
+       此时可在 data/manual_quotes.json 人工填写该标的的目标日 open/close 后重跑
     4. 以目标日为期末重跑 s8_export，输出 web/s8.json（次日 = 目标日的下一个工作日）
 
 用法：
@@ -15,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -27,6 +29,7 @@ import pandas as pd
 BASE_DIR = Path(__file__).resolve().parent
 RAW = BASE_DIR / "data" / "raw"
 SITE_JSON = BASE_DIR / "web" / "s8.json"
+MANUAL_PATH = BASE_DIR / "data" / "manual_quotes.json"
 KEEP = ["date", "open", "close", "high", "low", "volume", "amount"]
 
 
@@ -124,6 +127,46 @@ def fetch_sina(code: str, start: date, end: date) -> pd.DataFrame:
     return df
 
 
+def fetch_manual(code: str, start: date, end: date) -> pd.DataFrame:
+    """最终兜底：所有在线源都失败/数据不可靠时，使用人工填写的行情。
+
+    文件 data/manual_quotes.json，格式：
+        {"160723": {"date": "2026-12-11", "open": 2.20, "close": 2.21},
+         "513100": [{"date": "2026-12-11", "open": 2.10, "close": 2.12, "high": 2.13, "low": 2.09}]}
+    date/open/close 必填；high/low/volume/amount 可省略（high/low 缺省用 open/close 的较大/较小值）。
+    手动数据同样要通过与本地历史的重叠校验，填错会被拒绝而不是静默写错仓位。
+    """
+    if not MANUAL_PATH.exists():
+        raise RuntimeError("未提供手动行情文件 data/manual_quotes.json")
+    payload = json.loads(MANUAL_PATH.read_text(encoding="utf-8-sig"))
+    rows = payload.get(code)
+    if not rows:
+        raise RuntimeError("manual_quotes.json 中未填写该标的")
+    if isinstance(rows, dict):
+        rows = [rows]
+    df = pd.DataFrame(rows)
+    for col in ("date", "open", "close"):
+        if col not in df.columns:
+            raise RuntimeError("手动行情必须包含 date/open/close")
+    for col in ("open", "close", "high", "low", "volume", "amount"):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    if df[["open", "close"]].isna().any().any() or (df[["open", "close"]] <= 0).any().any():
+        raise RuntimeError("手动行情 open/close 必须是大于 0 的数字")
+    df["high"] = df["high"].fillna(df[["open", "close"]].max(axis=1)) if "high" in df else df[["open", "close"]].max(axis=1)
+    df["low"] = df["low"].fillna(df[["open", "close"]].min(axis=1)) if "low" in df else df[["open", "close"]].min(axis=1)
+    for col in ("volume", "amount"):
+        if col not in df.columns:
+            df[col] = 0.0
+        else:
+            df[col] = df[col].fillna(0.0)
+    df = _normalize(df, {})
+    df = df[(df["date"] >= pd.Timestamp(start)) & (df["date"] <= pd.Timestamp(end))]
+    if df.empty:
+        raise RuntimeError("手动行情的日期不在本次补抓区间内")
+    return df
+
+
 def _retry(fn, tries: int = 2, delay: float = 1.0):
     """同一行情源内部重试，规避偶发超时/连接重置。"""
     last = None
@@ -141,9 +184,10 @@ def _attempt(fn, code: str, start: date, end: date) -> pd.DataFrame:
     return _retry(lambda: fn(code, start, end))
 
 
-#: 行情源优先级：腾讯 -> 新浪 -> 东方财富；每个源独立记录成功/失败
-#: 东财对同一 IP 的限流最重，放在最后，避免前两个源可用时白白触发限流
-SOURCES = (("tencent", fetch_tx), ("sina", fetch_sina), ("eastmoney", fetch_em))
+#: 行情源优先级：腾讯 -> 新浪 -> 东方财富 -> 手动补数；每个源独立记录成功/失败
+#: 东财对同一 IP 的限流最重，放在在线源最后，避免前两个源可用时白白触发限流
+#: manual 是最终兜底：全部源失败、或所有源数据与本地历史对不上（不可靠）时，允许人工填写
+SOURCES = (("tencent", fetch_tx), ("sina", fetch_sina), ("eastmoney", fetch_em), ("manual", fetch_manual))
 SOURCE_LOG: list[dict] = []
 
 
@@ -226,15 +270,18 @@ def main() -> None:
         for log in SOURCE_LOG:
             if not log["ok"]:
                 print(f"  - {log['code']} {log['source']}: {log['error']}")
+        print("\n[手动补数] 如确认为源故障，可在 data/manual_quotes.json 填写，例如：")
+        print('  {"160723": {"date": "%s", "open": 2.20, "close": 2.21}}' % target)
+        print("  支持同标的数组多行；high/low/volume/amount 可省略。填好后重新运行本脚本。")
         sys.exit(2)
 
     print("[2/3] 数据齐全，重跑回测并导出")
-    from s8_engine import run  # noqa: PLC0415
+    from s8_engine import run, next_trading_day  # noqa: PLC0415
 
     data = run(monthly_mdd_threshold=None, with_trades=False, with_positions=True)
     data["generated_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
 
-    expect_next = next_weekday(target)
+    expect_next = next_trading_day(pd.Timestamp(target)).date()
     got_next = date.fromisoformat(data["next"]["date"])
     if got_next != expect_next:
         raise SystemExit(

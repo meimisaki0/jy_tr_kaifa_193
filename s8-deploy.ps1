@@ -15,7 +15,8 @@ if (-not (Test-Path $cli)) { throw "找不到 trae-deploy CLI：$cli" }
 
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 
-# 云同步运行配置（含密钥，不入库）；按仓库 -> 本机固定缓存 -> 上次部署目录 依次查找
+# 云同步运行配置：以仓库内 .deploy/execution-config.json 为准（私有仓库，允许包含密钥）
+# 仓库缺失时才回退到本机临时目录缓存；禁止因此改用生产站
 $cfgDst = Join-Path $staging "execution-config.json"
 $cfgCandidates = @(
     (Join-Path $root ".deploy\execution-config.json"),
@@ -80,8 +81,8 @@ $env:TRAE_REGION = "cn"
 Write-Host "[deploy] 创建部署 (site=$SiteId) ..."
 $createArgs = @(
     "deployments", "create", "--site-id", $SiteId,
-    "--title", "193开发 - S8三源探测加固与12-10期末数据",
-    "--description", "Source: jy_tr_kaifa_193. 腾讯/东财/新浪各加备用域名与重试并展开底层错误码；新浪改用 fund_etf_hist_sina，LOF 走东财 LOF 接口；s8.json 更新为期末 2026-12-10、次日 2026-12-11。",
+    "--title", "193开发 - S8手动补数兜底",
+    "--description", "Source: jy_tr_kaifa_193. 新增手动补数兜底：所有行情源失败或数据不可靠时允许人工填写 open/close，仍校验历史衔接；网页新增手动补数表单；云同步配置改为仓库 .deploy/execution-config.json；缓存 pos-mgr-v43。",
     "--type", "function-web", "--source-dir", $staging,
     "--execution-config", $cfgDst, "--app-tags", "123,234"
 )

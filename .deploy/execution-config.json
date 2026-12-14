@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "build": {
+    "build_script": "build.sh",
+    "output_dir": "dist",
+    "runtime_key": "nodejs20",
+    "timeout_seconds": 3600
+  },
+  "runtime": {
+    "port": 8000,
+    "runtime_key": "nodejs20",
+    "start_script": "run.sh",
+    "environment": {
+      "DEPLOY_RUN_PORT": "8000",
+      "PORT": "8000",
+      "PORTFOLIO_GH_AUTH": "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",
+      "PORTFOLIO_GH_PATH": "portfolio.json",
+      "PORTFOLIO_GH_REPO": "meimisaki0/jy_tr_kaifa_193_data"
+    }
+  }
+}
