@@ -26,6 +26,8 @@ storybook-static
 # Package manager artifacts
 pnpm-lock.yaml
 package-lock.json
+# 放行 package-lock.json：云端 build.sh 的 npm ci 依赖它，保证干净克隆即可部署
+!package-lock.json
 yarn.lock
 .pnp*
 .npm
@@ -88,6 +90,8 @@ logs/
 *.pptx
 *.xlsx
 *.csv
+# 放行 s8py 运行时包：历史行情 CSV 随仓库发布，保证云端开箱即可跑回测
+!s8py/data/raw/*.csv
 .cozeproj/reduction
 
 # Preview files

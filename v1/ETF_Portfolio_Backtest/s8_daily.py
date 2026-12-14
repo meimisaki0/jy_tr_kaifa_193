@@ -254,10 +254,32 @@ SOURCES = (("tencent", fetch_tx), ("sina", fetch_sina), ("eastmoney", fetch_em),
 SOURCE_LOG: list[dict] = []
 
 
+def bootstrap_full_history(code: str, target: date) -> None:
+    """data/raw/{code}.csv 缺失时（首次部署 / 容器 tmp 被清空），从最早可用日拉全量历史。
+
+    只在文件缺失时触发；正常增量更新不走这里，避免每次刷新都全量下载。
+    拉取失败不掩盖：抛异常由调用方按"拿不到期末行情"处理，保留上一份可用数据。
+    """
+    start = date(2010, 1, 1)
+    errors = []
+    for name, fn in SOURCES:
+        try:
+            df = _attempt(fn, code, start, target)
+            RAW.mkdir(parents=True, exist_ok=True)
+            df.to_csv(RAW / f"{code}.csv", index=False, encoding="utf-8-sig")
+            print(f"    [{code}] 首次引导全量历史 "
+                  f"{df['date'].min().date()}~{target} 使用 {name} ({len(df)} 行)")
+            return
+        except Exception as exc:  # noqa: BLE001
+            msg = str(exc)[:180]
+            errors.append(f"{name}={msg}")
+    raise RuntimeError(f"{code} 原始行情缺失且全部源无法引导：" + "；".join(errors))
+
+
 def update_one(code: str, target: date) -> date:
     path = RAW / f"{code}.csv"
     if not path.exists():
-        raise RuntimeError(f"缺少原始行情文件 {path}")
+        bootstrap_full_history(code, target)
     old = pd.read_csv(path, parse_dates=["date"])
     old = old[old["date"] <= pd.Timestamp(target)]
     # 上市前/节假日占位行为 NaN，不能用它们判断“最新交易日”，否则会误判数据已齐而不再补抓
