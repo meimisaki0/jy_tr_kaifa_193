@@ -5,6 +5,7 @@
 const express = require('express');
 const path = require('path');
 const { execSync } = require('child_process');
+const os = require('os');
 
 // 共享数据 key — 所有设备共用此 key 读写同一份数据
 const SHARED_DATA_KEY = 'shared';
@@ -71,13 +72,36 @@ loadEnv();
 const app = express();
 const PORT = process.env.DEPLOY_RUN_PORT || 5000;
 
+// S8 运行时：打包文件只读，s8.json 与 Python 源码在可写 tmp 中维护；启动用打包版播种
+const S8_BAKED_JSON = path.join(__dirname, 's8.json');
+const S8_LIVE_JSON = path.join(os.tmpdir(), 's8live.json');
+const S8_PKG_DIR = path.join(__dirname, 's8py');
+const S8_TMP_DIR = path.join(os.tmpdir(), 's8run');
+function s8EnsureLiveSeed() {
+  const fs = require('fs');
+  try {
+    if (fs.existsSync(S8_LIVE_JSON)) return;
+    const baked = fs.readFileSync(S8_BAKED_JSON);
+    fs.mkdirSync(path.dirname(S8_LIVE_JSON), { recursive: true });
+    fs.writeFileSync(S8_LIVE_JSON, baked);
+  } catch (e) { /* 写 tmp 失败时 /s8.json 回退到只读打包版 */ }
+}
+s8EnsureLiveSeed();
+// /s8.json 必须在 express.static 之前注册，才能覆盖只读打包文件，提供可写的实时数据
+app.get('/s8.json', (req, res) => {
+  const fs = require('fs');
+  const p = fs.existsSync(S8_LIVE_JSON) ? S8_LIVE_JSON : S8_BAKED_JSON;
+  res.set('Cache-Control', 'no-store');
+  res.sendFile(p);
+});
+
 // 中间件
 app.use(express.json({ limit: '2mb' }));
 app.use(express.static(path.join(__dirname)));
 
 // ===== S8 行情源实时探测 + 数据新鲜度（只读，不参与仓位计算） =====
 const s8Sources = require('./s8-sources');
-const S8_JSON_PATH = path.join(__dirname, 's8.json');
+const S8_JSON_PATH = S8_LIVE_JSON; // 运行时可写实时数据；缺失时 s8ReadJson 回退打包版
 
 function s8CnNow() {
   return new Date(Date.now() + (new Date().getTimezoneOffset() + 480) * 60000);
@@ -96,12 +120,14 @@ function s8ExpectedEnd() {
   return s8Ymd(d);
 }
 function s8ReadJson() {
-  try {
-    const data = JSON.parse(require('fs').readFileSync(S8_JSON_PATH, 'utf8'));
-    return { data, error: null };
-  } catch (e) {
-    return { data: null, error: String((e && e.message) || e) };
+  const fs = require('fs');
+  for (const p of [S8_JSON_PATH, S8_BAKED_JSON]) {
+    try {
+      const data = JSON.parse(fs.readFileSync(p, 'utf8'));
+      return { data, error: null };
+    } catch (e) { /* 试下一个（实时版缺失/损坏时回退打包版） */ }
   }
+  return { data: null, error: 's8.json 读取失败' };
 }
 
 app.get('/api/s8/sources', async (req, res) => {
@@ -155,8 +181,215 @@ app.get('/api/s8/status', async (req, res) => {
     checked_at: new Date().toISOString(),
     sources: sourcesPayload ? sourcesPayload.sources : [],
     sources_latest_date: sourcesPayload ? sourcesPayload.latest_date : '',
-    quotes_ready_for_expected_end: quotesReady
+    quotes_ready_for_expected_end: quotesReady,
+    autorun: s8RunState
   });
+});
+
+// ===== S8 容器运行时探测（只读，确认 python3/pandas/akshare 可用性，失败不影响服务） =====
+function s8ProbeRun(cmd) {
+  try {
+    const out = execSync(cmd, { encoding: 'utf-8', timeout: 20000, stdio: ['pipe', 'pipe', 'pipe'], env: s8PythonEnv() });
+    return { ok: true, stdout: (out || '').toString().trim(), stderr: '', error: null };
+  } catch (e) {
+    return {
+      ok: false,
+      stdout: (e.stdout || '').toString().trim(),
+      stderr: (e.stderr || '').toString().trim(),
+      error: String((e && e.message) || e),
+    };
+  }
+}
+
+app.get('/api/s8/probe', (req, res) => {
+  const fs = require('fs');
+  const pyDir = path.join(__dirname, 's8py');
+  const safeList = (p) => { try { return fs.readdirSync(p); } catch (e) { return []; } };
+  res.json({
+    ok: true,
+    checked_at: new Date().toISOString(),
+    platform: process.platform,
+    arch: process.arch,
+    node: process.version,
+    cwd: process.cwd(),
+    dirname: __dirname,
+    dirname_list: safeList(__dirname),
+    python: s8ProbeRun('python3 --version'),
+    python_path: s8ProbeRun('command -v python3 || true'),
+    pip: s8ProbeRun('python3 -m pip --version'),
+    pip_path: s8ProbeRun('command -v pip3 || true'),
+    pandas: s8ProbeRun("python3 -c \"import pandas, sys; print('pandas', pandas.__version__, 'py', sys.version.split()[0])\""),
+    numpy: s8ProbeRun("python3 -c \"import numpy; print('numpy', numpy.__version__)\""),
+    akshare: s8ProbeRun("python3 -c \"import akshare; print('akshare', akshare.__version__)\""),
+    py_dir_exists: fs.existsSync(pyDir),
+    py_dir_list: safeList(pyDir),
+  });
+});
+
+// ===== S8 后端自动刷新：开机装 pip 依赖 + 运行 s8_daily.py；失败以错误暴露，不静默成功 =====
+// 构建容器无 pip（但运行时有），故依赖在运行时装到可写 tmp，随容器生命周期缓存
+const S8_PYLIBS = path.join(os.tmpdir(), 's8pylibs');
+const S8_REQ_FILE = path.join(__dirname, 'requirements.txt');
+const s8RunState = {
+  last_at: null, last_ok: null, last_error: null, last_stdout: '',
+  running: false, next_check: null, boot_pending: true,
+  deps_ok: null, deps_error: null, deps_stdout: '', deps_installing: false,
+};
+const S8_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
+
+function s8CopyTree(src, dst) {
+  const fs = require('fs');
+  fs.mkdirSync(dst, { recursive: true });
+  for (const ent of fs.readdirSync(src, { withFileTypes: true })) {
+    if (ent.name === '__pycache__') continue;
+    const sp = path.join(src, ent.name), dp = path.join(dst, ent.name);
+    if (ent.isDirectory()) s8CopyTree(sp, dp);
+    else fs.copyFileSync(sp, dp);
+  }
+}
+function s8SyncRuntimeDir() {
+  if (!require('fs').existsSync(S8_PKG_DIR)) throw new Error('打包 s8py 目录不存在: ' + S8_PKG_DIR);
+  s8CopyTree(S8_PKG_DIR, S8_TMP_DIR);
+  return S8_TMP_DIR;
+}
+function s8IsStale() {
+  const { data } = s8ReadJson();
+  if (!data || !data.meta || !data.meta.end) return true;
+  return data.meta.end < s8ExpectedEnd();
+}
+function s8PythonEnv() {
+  const fs = require('fs');
+  const env = Object.assign({}, process.env);
+  const parts = [];
+  if (fs.existsSync(S8_PYLIBS)) parts.push(S8_PYLIBS);
+  if (env.PYTHONPATH) parts.push(env.PYTHONPATH);
+  if (parts.length) env.PYTHONPATH = parts.join(path.delimiter);
+  return env;
+}
+
+let pipDepsPromise = null;
+function s8EnsurePipDeps() {
+  if (pipDepsPromise) return pipDepsPromise;
+  s8RunState.deps_installing = true;
+  pipDepsPromise = new Promise((resolve) => {
+    const fs = require('fs');
+    const crypto = require('crypto');
+    let reqHash = '';
+    try { reqHash = crypto.createHash('md5').update(fs.readFileSync(S8_REQ_FILE)).digest('hex'); } catch { /* ignore */ }
+    const marker = path.join(S8_PYLIBS, '.s8_installed');
+    if (reqHash && fs.existsSync(marker) && String(fs.readFileSync(marker, 'utf8')).trim() === reqHash) {
+      s8RunState.deps_installing = false;
+      s8RunState.deps_ok = true;
+      process.env.PYTHONPATH = s8PythonEnv().PYTHONPATH || process.env.PYTHONPATH;
+      return resolve({ ok: true, cached: true });
+    }
+    const { spawn } = require('child_process');
+    try { fs.mkdirSync(S8_PYLIBS, { recursive: true }); } catch { /* ignore */ }
+    const pipEnv = s8PythonEnv();
+    pipEnv.PYTHONUNBUFFERED = '1'; pipEnv.PIP_DEFAULT_TIMEOUT = '30'; pipEnv.PIP_RETRIES = '2'; pipEnv.PIP_PROGRESS_BAR = 'off';
+    const child = spawn('python3', ['-m', 'pip', 'install', '--no-cache-dir', '--target', S8_PYLIBS, '-r', S8_REQ_FILE], {
+      env: pipEnv, stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const pipKillTimer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) { /* ignore */ } }, 300000);
+    let out = '', err = '';
+    const upd = () => { s8RunState.deps_stdout = (out + '\n[stderr]\n' + err).slice(-3000); };
+    child.stdout.on('data', d => { out += d.toString(); upd(); });
+    child.stderr.on('data', d => { err += d.toString(); upd(); });
+    child.on('error', (e) => {
+      clearTimeout(pipKillTimer);
+      s8RunState.deps_installing = false; s8RunState.deps_ok = false;
+      s8RunState.deps_error = 'spawn pip 失败: ' + e.message;
+      s8RunState.deps_stdout = (out + '\n' + err).slice(-3000);
+      resolve({ ok: false, error: s8RunState.deps_error });
+    });
+    child.on('close', (code) => {
+      clearTimeout(pipKillTimer);
+      s8RunState.deps_installing = false;
+      if (code === 0) {
+        try { fs.writeFileSync(marker, reqHash); } catch { /* ignore */ }
+        s8RunState.deps_ok = true; s8RunState.deps_error = null;
+        s8RunState.deps_stdout = (out + '\n' + err).slice(-3000);
+        process.env.PYTHONPATH = s8PythonEnv().PYTHONPATH || process.env.PYTHONPATH;
+        resolve({ ok: true, cached: false });
+      } else {
+        s8RunState.deps_ok = false;
+        s8RunState.deps_error = code === null ? 'pip install 超时被杀' : ('pip install 退出码 ' + code);
+        s8RunState.deps_stdout = (out + '\n[stderr]\n' + err).slice(-3000);
+        resolve({ ok: false, error: s8RunState.deps_error, stdout: out.slice(-2000), stderr: err.slice(-1500) });
+      }
+    });
+  });
+  return pipDepsPromise;
+}
+
+async function s8RunRefresh() {
+  if (s8RunState.running) return { skipped: true, reason: 'already running' };
+  s8RunState.running = true;
+  const deps = await s8EnsurePipDeps();
+  if (!deps.ok) {
+    s8RunState.running = false;
+    s8RunState.last_at = new Date().toISOString();
+    s8RunState.last_ok = false;
+    s8RunState.last_error = 'pip 依赖不可用: ' + (deps.error || '') + (deps.stderr ? '；' + String(deps.stderr).slice(-600) : '');
+    return { ok: false, error: s8RunState.last_error };
+  }
+  let dst;
+  try { dst = s8SyncRuntimeDir(); }
+  catch (e) {
+    s8RunState.running = false; s8RunState.last_at = new Date().toISOString();
+    s8RunState.last_ok = false; s8RunState.last_error = '准备运行目录失败: ' + e.message;
+    return { ok: false, error: s8RunState.last_error };
+  }
+  return new Promise((resolve) => {
+    const { spawn } = require('child_process');
+    const child = spawn('python3', [path.join(dst, 's8_daily.py'), '--also-copy', S8_LIVE_JSON], {
+      cwd: dst, env: s8PythonEnv(), stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let out = '', err = '';
+    child.stdout.on('data', d => { out += d.toString(); });
+    child.stderr.on('data', d => { err += d.toString(); });
+    child.on('error', (e) => {
+      s8RunState.running = false; s8RunState.last_at = new Date().toISOString();
+      s8RunState.last_ok = false; s8RunState.last_error = 'spawn python3 失败: ' + e.message;
+      s8RunState.last_stdout = (out + '\n[stderr]\n' + err).slice(-4000);
+      resolve({ ok: false, error: s8RunState.last_error });
+    });
+    child.on('close', (code) => {
+      s8RunState.running = false; s8RunState.last_at = new Date().toISOString();
+      s8RunState.last_ok = code === 0;
+      s8RunState.last_error = code === 0 ? null : ('退出码 ' + code + '；' + err.slice(-1500));
+      s8RunState.last_stdout = (out + '\n[stderr]\n' + err).slice(-4000);
+      resolve({ ok: code === 0, code: code, stdout: out.slice(-2000), stderr: err.slice(-1500) });
+    });
+  });
+}
+function s8ScheduleTick() {
+  s8RunState.next_check = new Date(Date.now() + S8_REFRESH_INTERVAL_MS).toISOString();
+  if (s8IsStale() && !s8RunState.running) {
+    s8RunRefresh().then(r => {
+      if (!r.ok) console.error('[s8] 定时刷新失败:', r.error || '');
+    }).catch(e => console.error('[s8] 定时刷新异常:', e.message));
+  }
+}
+app.get('/api/s8/autorun', (req, res) => {
+  res.json({
+    ok: true, stale: s8IsStale(), expected_end: s8ExpectedEnd(),
+    live_path: S8_LIVE_JSON, tmp_dir: S8_TMP_DIR, pylibs: S8_PYLIBS,
+    req_file: S8_REQ_FILE, req_exists: require('fs').existsSync(S8_REQ_FILE),
+    state: s8RunState,
+  });
+});
+app.post('/api/s8/refresh', async (req, res) => {
+  try {
+    const force = req.query.force === '1';
+    if (!force && !s8IsStale()) {
+      return res.json({ ok: true, skipped: true, reason: '数据已是最新', state: s8RunState });
+    }
+    const r = await s8RunRefresh();
+    res.json({ ok: true, triggered: true, result: r, state: s8RunState });
+  } catch (e) {
+    res.status(500).json({ ok: false, error: String((e && e.message) || e) });
+  }
 });
 
 
@@ -1119,4 +1352,13 @@ app.get('/{*splat}', (req, res) => {
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`[仓位管理器] 服务器已启动: http://0.0.0.0:${PORT}`);
   console.log(`[仓位管理器] 云端同步: ${storeBackend() !== 'none' ? '已启用 (后端: ' + storeBackend() + ' · 共享模式)' : '未启用 (环境变量缺失)'}`);
+  // S8 自动刷新：端口先监听，再后台刷新，绝不阻塞启动；冷启动立即拉一次最新收盘
+  setTimeout(() => {
+    s8RunRefresh().then(r => {
+      s8RunState.boot_pending = false;
+      console.log('[s8] 开机刷新:', r.ok ? '成功' : ('失败 ' + (r.error || '')));
+    }).catch(e => { s8RunState.boot_pending = false; console.error('[s8] 开机刷新异常:', e.message); });
+    setInterval(s8ScheduleTick, S8_REFRESH_INTERVAL_MS);
+    s8RunState.next_check = new Date(Date.now() + S8_REFRESH_INTERVAL_MS).toISOString();
+  }, 3000);
 });

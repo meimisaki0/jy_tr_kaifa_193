@@ -47,6 +47,20 @@ foreach ($f in $files) {
 }
 Copy-Item (Join-Path $root "icons") (Join-Path $staging "icons") -Recurse -Force
 
+# 打包 S8 Python 源码 + 原始行情 CSV（容器内打包文件只读，运行时复制到 tmp 再跑 s8_daily.py）
+$s8pySrc = Join-Path $root "v1\ETF_Portfolio_Backtest"
+$s8pyDst = Join-Path $staging "s8py"
+New-Item -ItemType Directory -Force -Path $s8pyDst | Out-Null
+foreach ($py in @("s8_daily.py", "s8_engine.py", "config.py", "strategy4.py", "metrics.py", "signals.py")) {
+    $p = Join-Path $s8pySrc $py
+    if (-not (Test-Path $p)) { throw "缺少 S8 源码 $p" }
+    Copy-Item $p (Join-Path $s8pyDst $py) -Force
+}
+New-Item -ItemType Directory -Force -Path (Join-Path $s8pyDst "data") | Out-Null
+Copy-Item (Join-Path $s8pySrc "data\raw") (Join-Path $s8pyDst "data\raw") -Recurse -Force
+# 容器 Python 依赖（numpy/pandas/akshare），build.sh 用 pip --target 装进 dist/pylibs 随包发布
+Copy-Item (Join-Path $root "requirements.txt") (Join-Path $staging "requirements.txt") -Force
+
 @"
 #!/bin/sh
 set -eu
@@ -55,11 +69,18 @@ npm ci --registry='https://registry.npmjs.org/'
 npm prune --omit=dev
 mkdir -p dist
 cp -R index.html server.js s8-sources.js package.json package-lock.json sw.js manifest.webmanifest icons s8.json run.sh dist/
+cp -R s8py dist/s8py
+cp requirements.txt dist/requirements.txt
 cp -R node_modules dist/node_modules
 chmod 755 dist/run.sh
 "@ | Set-Content -Path (Join-Path $staging "build.sh") -Encoding ascii -NoNewline
 
-"#!/bin/sh`nexec node server.js" | Set-Content -Path (Join-Path $staging "run.sh") -Encoding ascii -NoNewline
+@'
+#!/bin/sh
+export PYTHONPATH="$(pwd)/pylibs${PYTHONPATH:+:$PYTHONPATH}"
+export TMPDIR="${TMPDIR:-/tmp}"
+exec node server.js
+'@ | Set-Content -Path (Join-Path $staging "run.sh") -Encoding ascii -NoNewline
 
 function Invoke-DeployCli {
     param([string[]]$CliArgs, [string]$OutFile)
@@ -87,8 +108,8 @@ $env:TRAE_REGION = "cn"
 Write-Host "[deploy] 创建部署 (site=$SiteId) ..."
 $createArgs = @(
     "deployments", "create", "--site-id", $SiteId,
-    "--title", "193开发 - S8手动补数兜底",
-    "--description", "Source: jy_tr_kaifa_193. 新增手动补数兜底：所有行情源失败或数据不可靠时允许人工填写 open/close，仍校验历史衔接；网页新增手动补数表单；云同步配置改为仓库 .deploy/execution-config.json；缓存 pos-mgr-v43。",
+    "--title", "193开发 - S8后端自动刷新",
+    "--description", "Source: jy_tr_kaifa_193. 后端容器内置 Python3.9+pandas+akshare，开机与每10分钟自动运行 s8_daily.py 刷新 s8.json（行情缺失/异常以错误暴露，不静默成功）；打包 s8py 源码+原始行情到 dist，依赖 pip --target dist/pylibs；新增 /api/s8/probe、/api/s8/refresh、/api/s8/autorun；/s8.json 改为从可写 tmp 提供。dev only，禁止生产站。",
     "--type", "function-web", "--source-dir", $staging,
     "--execution-config", $cfgDst, "--app-tags", "123,234"
 )
@@ -98,7 +119,7 @@ if (-not $dep) { throw "创建部署结果缺少 deployment_id" }
 Write-Host "[deploy] deployment_id=$dep"
 
 if (-not $NoWait) {
-    $waited = Invoke-DeployCli -CliArgs @("deployments", "wait", "--deployment-id", $dep, "--timeout-seconds", "300") -OutFile (Join-Path $staging "wait.txt")
+    $waited = Invoke-DeployCli -CliArgs @("deployments", "wait", "--deployment-id", $dep, "--timeout-seconds", "600") -OutFile (Join-Path $staging "wait.txt")
     $status = [string]$waited.data.deployment.status
     Write-Host "[deploy] status=$status  (9=成功)"
     if ($status -ne "9") { throw "部署未成功，详见 $staging\wait.txt" }
