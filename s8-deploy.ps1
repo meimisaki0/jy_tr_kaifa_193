@@ -3,6 +3,12 @@
 param([switch]$NoWait)
 
 $ErrorActionPreference = "Stop"
+# 强制 UTF-8：非交互计划任务默认 GBK(936)，会把中文 --description/--title 参数编码成乱码，
+# CLI 写回的 JSON 因此混入非法字节，ConvertFrom-Json 崩在中途。交互终端是 65001，这里显式对齐。
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+try { & chcp 65001 > $null } catch { }
 $SiteId = "37n4fvekm46pv168fgq"          # https://193kaif.traesite.cn （开发站）
 $root = $PSScriptRoot
 if (-not $root) { $root = Split-Path -Parent $MyInvocation.MyCommand.Path }
@@ -67,9 +73,9 @@ function Invoke-DeployCli {
     } finally {
         $ErrorActionPreference = $previousEap
     }
-    $raw = if (Test-Path $OutFile) { Get-Content $OutFile -Raw } else { "" }
+    $raw = if (Test-Path $OutFile) { Get-Content $OutFile -Raw -Encoding UTF8 } else { "" }
     if ($exitCode -ne 0) {
-        $progress = if (Test-Path $errFile) { Get-Content $errFile -Raw } else { "" }
+        $progress = if (Test-Path $errFile) { Get-Content $errFile -Raw -Encoding UTF8 } else { "" }
         throw "trae-deploy 失败（退出码 $exitCode）：$raw $progress"
     }
     $result = $raw | ConvertFrom-Json
