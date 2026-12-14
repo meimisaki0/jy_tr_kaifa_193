@@ -90,8 +90,6 @@ logs/
 *.pptx
 *.xlsx
 *.csv
-# 放行 s8py 运行时包：历史行情 CSV 随仓库发布，保证云端开箱即可跑回测
-!s8py/data/raw/*.csv
 .cozeproj/reduction
 
 # Preview files
