@@ -93,3 +93,7 @@ logs/
 # Preview files
 .preview
 .codegraph
+
+# 部署配置（含云同步凭证，禁止入库）
+.deploy/
+
