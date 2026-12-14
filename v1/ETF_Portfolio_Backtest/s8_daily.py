@@ -295,8 +295,12 @@ def update_one(code: str, target: date) -> date:
         for name, fn in SOURCES:
             try:
                 new = _attempt(fn, code, probe_start, target)
-                overlap = valid.set_index("date")[["close"]].join(
-                    new.set_index("date")[["close"]], suffixes=("", "_new"), how="inner"
+                # 用 merge 而不是 join：join 的 suffixes 参数只有 pandas 3.x 支持，
+                # 容器内是 pandas 2.2，会抛 "unexpected keyword argument 'suffixes'"
+                overlap = valid.set_index("date")[["close"]].merge(
+                    new.set_index("date")[["close"]],
+                    left_index=True, right_index=True,
+                    suffixes=("", "_new"), how="inner",
                 )
                 if not overlap.empty:
                     diff = (overlap["close"] - overlap["close_new"]).abs().max()
