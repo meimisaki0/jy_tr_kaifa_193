@@ -25,6 +25,11 @@ src/storage/database/shared/
     schema.ts            # Drizzle ORM Schema（含 portfolio_snapshots）
 ```
 
+## 回测（S8）单源原则
+- 策略源码**唯一**保留在 `v1/ETF_Portfolio_Backtest/`；换策略只改该目录下的单个文件（默认 `s8_engine.py`，或用 `S8_STRATEGY_FILE` 指定），**不要**在别处再维护一份。
+- 仓库根**不得**出现 `s8py/`。部署时由 `s8-deploy.ps1`（或 Linux 等价脚本）从 `v1/ETF_Portfolio_Backtest` 生成 `staging/s8py` 并拷入 `dist/s8py`；`server.js` 只读产物内的 `s8py`，不读仓库根。
+- 部署前先 `git fetch` 并确认本地 `main` 与 `origin/main` 一致；部署后核对 `/api/s8/probe`（`py_dir_exists` 与 Python 依赖）、`/api/s8/autorun`（`last_ok`）、`/s8.json`（期末日与仓位），失败要如实上报，不得伪造成功。
+
 ## 核心功能
 1. **仓位合计面板**: 短线/中线/长线仓位公式明细（如 5+1.25+1.25=7.5 / 10%），含进度条
 2. **三大类持仓管理**: 名称、仓位%、金额、时段（星期+起止时间）
