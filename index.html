@@ -7648,10 +7648,14 @@
             const exp = s8ExpectedDates();
             const hasOrders = !!dataNext && dataNext >= exp.next && dataEnd >= exp.end;
             const warn = document.getElementById("s8Warn");
+            const needApprove = !!(s8LastStatus && s8LastStatus.autorun
+                && s8LastStatus.autorun.need_single_approval);
             if (!hasOrders) {
                 s8ShowWarn("无下单数据：" + exp.end + " 已收盘，但没有 " + exp.next
-                    + " 的目标仓位（当前数据期末 " + (dataEnd || "—") + "，次日 " + (dataNext || "—")
-                    + "）。请更新行情后重跑 s8_daily.py，或等待服务器自动刷新。");
+                    + " 的目标仓位（当前数据期末 " + (dataEnd || "—") + "，次日 " + (dataNext || "—") + "）。"
+                    + (needApprove
+                        ? "只有 1 个行情源可用，已暂停生成；确认行情无误后点右上角「允许单源回测」。"
+                        : "请更新行情后重跑 s8_daily.py，或等待服务器自动刷新。"));
             } else if (warn && warn.textContent.indexOf("无下单数据") === 0) {
                 s8ShowWarn("");
             }
