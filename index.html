@@ -3655,6 +3655,7 @@
             <div class="hist-head">
                 <div class="hist-title"><span id="s8Title">回测输出（S8 次日目标）</span> <span class="hist-sub" id="s8Status">加载中…</span></div>
                 <div class="hist-actions">
+                    <button type="button" class="btn btn-sm" id="s8SingleBtn" style="display:none;">允许单源回测</button>
                     <button type="button" class="btn btn-sm" id="s8ReloadBtn">重新生成</button>
                     <button type="button" class="btn btn-sm btn-primary" id="s8CopyBtn">复制</button>
                 </div>
@@ -7578,13 +7579,32 @@
                 const st = await res.json();
                 s8LastStatus = st;
                 s8RenderSources(st);
-                if (st.errors && st.errors.length) {
-                    s8ShowWarn(st.errors.join("；")
-                        + (st.stale ? "。当前无下单数据，请等待自动刷新或重跑 s8_daily.py。" : "")
-                        + "。若全部行情源失效，可用下方「手动补数」生成 manual_quotes.json 后运行 s8-update.ps1。");
-                } else {
-                    s8ShowWarn("");
+                const ar = st.autorun || {};
+                const meta = ar.sources_meta || null;
+                const needApprove = !!ar.need_single_approval;
+                const singleBtn = document.getElementById("s8SingleBtn");
+                if (singleBtn) singleBtn.style.display = needApprove ? "" : "none";
+                let warnText = (st.errors && st.errors.length) ? st.errors.join("；") : "";
+                if (warnText) {
+                    warnText += (st.stale ? "。当前无下单数据，请等待自动刷新或重跑 s8_daily.py。" : "")
+                        + "。若全部行情源失效，可用下方「手动补数」生成 manual_quotes.json 后运行 s8-update.ps1。";
                 }
+                if (needApprove) {
+                    warnText = "只有 1 个行情源可用，已暂停生成仓位（无交叉校验）。确认该源行情无误后，"
+                        + "点右上角「允许单源回测」。"
+                        + (meta && meta.source_names && meta.source_names.length
+                            ? "当前可用源：" + meta.source_names.join("、") + "。" : "");
+                } else if (meta && meta.sources === 2) {
+                    warnText = (warnText ? warnText + " " : "")
+                        + "本次仅 2 个行情源可用（" + (meta.source_names || []).join("、")
+                        + "），已执行回测，但缺少第三源交叉校验。";
+                }
+                if (meta && meta.conflicts && meta.conflicts.length) {
+                    warnText = (warnText ? warnText + " " : "")
+                        + "多源收盘价不一致："
+                        + meta.conflicts.map(function (c) { return c.code; }).join("、") + "。";
+                }
+                s8ShowWarn(warnText);
                 const stEl = document.getElementById("s8Status");
                 if (stEl) stEl.classList.toggle("s8-stale", !!st.stale);
                 return st;
@@ -7757,7 +7777,27 @@
             if (!document.getElementById("s8Card")) return;
             const reload = document.getElementById("s8ReloadBtn");
             const copy = document.getElementById("s8CopyBtn");
+            const singleBtn = document.getElementById("s8SingleBtn");
             if (reload) reload.addEventListener("click", function () { loadS8Output(true); });
+            if (singleBtn) singleBtn.addEventListener("click", function () {
+                if (!window.confirm("只有 1 个行情源可用，确认继续生成仓位？请先核对收盘价。")) return;
+                singleBtn.disabled = true;
+                setS8Status("单源回测运行中…");
+                fetch("/api/s8/refresh?force=1&allow_single=1", { method: "POST" })
+                    .then(function (r) { return r.json(); })
+                    .then(function (j) {
+                        singleBtn.disabled = false;
+                        if (!j || !j.result || !j.result.ok) {
+                            s8ShowWarn("单源回测失败：" + ((j && j.result && j.result.error) || "接口无返回")
+                                + "。可展开「手动补数」补充收盘价后重试。");
+                        }
+                        loadS8Output(true);
+                    })
+                    .catch(function (e) {
+                        singleBtn.disabled = false;
+                        s8ShowWarn("单源回测请求失败：" + ((e && e.message) || e));
+                    });
+            });
             if (copy) copy.addEventListener("click", function () {
                 if (!s8RawMarkdown) return;
                 if (navigator.clipboard && navigator.clipboard.writeText) {

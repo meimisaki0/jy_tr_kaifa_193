@@ -4,7 +4,8 @@
 #   powershell -ExecutionPolicy Bypass -File s8-update.ps1                # 自动判断期末日
 #   powershell -ExecutionPolicy Bypass -File s8-update.ps1 -Date 20261209 # 指定期末日
 #   powershell -ExecutionPolicy Bypass -File s8-update.ps1 -NoDeploy      # 只更新数据不部署
-param([string]$Date = "", [switch]$NoDeploy)
+#   powershell -ExecutionPolicy Bypass -File s8-update.ps1 -AllowSingleSource # 只有 1 个行情源时人工放行
+param([string]$Date = "", [switch]$NoDeploy, [switch]$AllowSingleSource)
 
 $ErrorActionPreference = "Stop"
 $root = $PSScriptRoot
@@ -26,6 +27,7 @@ if (-not (Test-Path $py)) { Log "ERROR 找不到 Python：$py"; exit 1 }
 try {
     $arguments = @("s8_daily.py", "--also-copy", (Join-Path $root "s8.json"))
     if ($Date) { $arguments += @("--date", $Date) }
+    if ($AllowSingleSource) { $arguments += "--allow-single-source" }
     Log "开始更新：$($arguments -join ' ')"
     Push-Location $bt
     $previousEap = $ErrorActionPreference
@@ -39,6 +41,10 @@ try {
         Pop-Location
     }
     $out.TrimEnd() | Tee-Object -FilePath $log -Append
+    if ($code -eq 3) {
+        Log "PAUSED 只有 1 个行情源可用，已暂停生成仓位（无交叉校验）。确认行情无误后重跑：s8-update.ps1 -AllowSingleSource"
+        exit 3
+    }
     if ($code -ne 0) {
         Log "ERROR 行情更新失败（退出码 $code），未生成新仓位，未部署。请查看上方各行情源失败原因。"
         exit $code

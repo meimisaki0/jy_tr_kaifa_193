@@ -234,6 +234,8 @@ const s8RunState = {
   last_at: null, last_ok: null, last_error: null, last_stdout: '',
   running: false, next_check: null, boot_pending: true,
   deps_ok: null, deps_error: null, deps_stdout: '', deps_installing: false,
+  // 多源交叉校验结果：[SOURCES] 摘要、是否因单源暂停、是否人工放行
+  sources_meta: null, need_single_approval: false, allow_single: false,
 };
 const S8_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 
@@ -338,9 +340,11 @@ function s8EnsurePipDeps() {
   return pipDepsPromise;
 }
 
-async function s8RunRefresh() {
+async function s8RunRefresh(opts) {
+  const allowSingle = !!(opts && opts.allowSingle);
   if (s8RunState.running) return { skipped: true, reason: 'already running' };
   s8RunState.running = true;
+  s8RunState.allow_single = allowSingle;
   const deps = await s8EnsurePipDeps();
   if (!deps.ok) {
     s8RunState.running = false;
@@ -358,7 +362,9 @@ async function s8RunRefresh() {
   }
   return new Promise((resolve) => {
     const { spawn } = require('child_process');
-    const child = spawn('python3', [path.join(dst, 's8_daily.py'), '--also-copy', S8_LIVE_JSON], {
+    const pyArgs = [path.join(dst, 's8_daily.py'), '--also-copy', S8_LIVE_JSON];
+    if (allowSingle) pyArgs.push('--allow-single-source');
+    const child = spawn('python3', pyArgs, {
       cwd: dst, env: s8PythonEnv(), stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = '', err = '';
@@ -373,8 +379,14 @@ async function s8RunRefresh() {
     child.on('close', (code) => {
       s8RunState.running = false; s8RunState.last_at = new Date().toISOString();
       s8RunState.last_ok = code === 0;
-      s8RunState.last_error = code === 0 ? null : ('退出码 ' + code + '；' + err.slice(-1500));
+      s8RunState.last_error = code === 0 ? null
+        : (code === 3 ? '只有 1 个行情源可用，已暂停生成仓位，需人工放行'
+          : ('退出码 ' + code + '；' + err.slice(-1500)));
       s8RunState.last_stdout = (out + '\n[stderr]\n' + err).slice(-4000);
+      // s8_daily.py 会输出一行 [SOURCES] {json}：多源交叉校验摘要
+      const m = out.match(/\[SOURCES\]\s*(\{[\s\S]*\})/);
+      if (m) { try { s8RunState.sources_meta = JSON.parse(m[1]); } catch (e) { /* 保留上一次摘要 */ } }
+      s8RunState.need_single_approval = code === 3;
       resolve({ ok: code === 0, code: code, stdout: out.slice(-2000), stderr: err.slice(-1500) });
     });
   });
@@ -382,7 +394,8 @@ async function s8RunRefresh() {
 function s8ScheduleTick() {
   s8RunState.next_check = new Date(Date.now() + S8_REFRESH_INTERVAL_MS).toISOString();
   if (s8IsStale() && !s8RunState.running) {
-    s8RunRefresh().then(r => {
+    // 定时刷新不自动放行单源，必须由用户点「允许单源回测」
+    s8RunRefresh({ allowSingle: false }).then(r => {
       if (!r.ok) console.error('[s8] 定时刷新失败:', r.error || '');
     }).catch(e => console.error('[s8] 定时刷新异常:', e.message));
   }
@@ -398,10 +411,11 @@ app.get('/api/s8/autorun', (req, res) => {
 app.post('/api/s8/refresh', async (req, res) => {
   try {
     const force = req.query.force === '1';
-    if (!force && !s8IsStale()) {
+    const allowSingle = req.query.allow_single === '1';
+    if (!force && !allowSingle && !s8IsStale()) {
       return res.json({ ok: true, skipped: true, reason: '数据已是最新', state: s8RunState });
     }
-    const r = await s8RunRefresh();
+    const r = await s8RunRefresh({ allowSingle });
     res.json({ ok: true, triggered: true, result: r, state: s8RunState });
   } catch (e) {
     res.status(500).json({ ok: false, error: String((e && e.message) || e) });
@@ -1370,7 +1384,7 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`[仓位管理器] 云端同步: ${storeBackend() !== 'none' ? '已启用 (后端: ' + storeBackend() + ' · 共享模式)' : '未启用 (环境变量缺失)'}`);
   // S8 自动刷新：端口先监听，再后台刷新，绝不阻塞启动；冷启动立即拉一次最新收盘
   setTimeout(() => {
-    s8RunRefresh().then(r => {
+    s8RunRefresh({ allowSingle: false }).then(r => {
       s8RunState.boot_pending = false;
       console.log('[s8] 开机刷新:', r.ok ? '成功' : ('失败 ' + (r.error || '')));
     }).catch(e => { s8RunState.boot_pending = false; console.error('[s8] 开机刷新异常:', e.message); });

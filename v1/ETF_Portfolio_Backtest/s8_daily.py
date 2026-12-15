@@ -6,13 +6,15 @@ S8_END_DATE 传入。只替换策略文件即可，无需修改日报、Node 服
 
 流程：
     1. 确定目标交易日（今日 15:05 后取今日，否则取上一个工作日）
-    2. 按策略 CODES 检查并补齐行情，任一标的缺失即报错且不发布新数据
+    2. 按策略 CODES 检查并补齐行情，多源可用时交叉校验收盘价；
+       3 源正常，2 源执行并提示，1 源需 --allow-single-source 人工放行，0 源报错
     3. 调用策略 run()，校验最小输出契约后写 web/s8.json
 
 用法：
     python s8_daily.py                      # 默认 S8，更新到今天并导出
     python s8_daily.py --date 20261208      # 指定期末日
     python s8_daily.py --also-copy ..\\..\\s8.json   # 同时复制到网站根目录
+    python s8_daily.py --allow-single-source        # 只有 1 个源时人工放行
 """
 from __future__ import annotations
 
@@ -247,11 +249,14 @@ def _attempt(fn, code: str, start: date, end: date) -> pd.DataFrame:
     return _retry(lambda: fn(code, start, end))
 
 
-#: 行情源优先级：腾讯 -> 新浪 -> 东方财富 -> 手动补数；每个源独立记录成功/失败
+#: 行情源优先级：腾讯 -> 新浪 -> 东方财富；每个源独立记录成功/失败
 #: 东财对同一 IP 的限流最重，放在在线源最后，避免前两个源可用时白白触发限流
-#: manual 是最终兜底：全部源失败、或所有源数据与本地历史对不上（不可靠）时，允许人工填写
-SOURCES = (("tencent", fetch_tx), ("sina", fetch_sina), ("eastmoney", fetch_em), ("manual", fetch_manual))
+ONLINE_SOURCES = (("tencent", fetch_tx), ("sina", fetch_sina), ("eastmoney", fetch_em))
+#: manual 是最终兜底：全部在线源失败、或所有源数据与本地历史对不上（不可靠）时，允许人工填写
+SOURCES = ONLINE_SOURCES + (("manual", fetch_manual),)
 SOURCE_LOG: list[dict] = []
+#: 多源交叉校验：同一标的同一交易日收盘价的相对偏差上限
+CROSS_CHECK_TOL = 0.003
 
 
 def bootstrap_full_history(code: str, target: date) -> None:
@@ -276,7 +281,60 @@ def bootstrap_full_history(code: str, target: date) -> None:
     raise RuntimeError(f"{code} 原始行情缺失且全部源无法引导：" + "；".join(errors))
 
 
-def update_one(code: str, target: date) -> date:
+def _fetch_candidate(name, fn, code: str, start: date, end: date,
+                     valid: pd.DataFrame, last: date) -> dict:
+    """抓取单个源的增量行情，并做与本地历史的衔接校验。"""
+    new = _attempt(fn, code, start, end)
+    # 用 merge 而不是 join：join 的 suffixes 参数只有 pandas 3.x 支持，
+    # 容器内是 pandas 2.2，会抛 "unexpected keyword argument 'suffixes'"
+    overlap = valid.set_index("date")[["close"]].merge(
+        new.set_index("date")[["close"]],
+        left_index=True, right_index=True,
+        suffixes=("", "_new"), how="inner",
+    )
+    if not overlap.empty:
+        diff = (overlap["close"] - overlap["close_new"]).abs().max()
+        if diff > 0.005:
+            raise RuntimeError(f"与本地历史不连续（最大收盘差 {diff:.4f}）")
+    add = new[new["date"] > pd.Timestamp(last)]
+    if add.empty:
+        raise RuntimeError(f"未返回 {last} 之后的行情")
+    today = new[new["date"] == pd.Timestamp(end)]
+    if today.empty or pd.isna(today["close"].iloc[0]):
+        raise RuntimeError(f"未返回期末日 {end} 的收盘价")
+    return {"name": name, "add": add, "close": float(today["close"].iloc[0])}
+
+
+def _cross_check(cands: list[dict]) -> tuple[dict, list[str]]:
+    """在多个在线源之间交叉校验期末日收盘价。
+
+    3 源时按“收盘价一致”投票，取一致性最高的源（同票按源优先级）；
+    2 源不一致时无法表决，直接采用优先级更高的源并把差异作为冲突上报。
+    返回 (选中的候选, 冲突描述列表)。
+    """
+    def rel(a: float, b: float) -> float:
+        return abs(a - b) / max(abs(a), abs(b), 1e-9)
+
+    priority = {name: idx for idx, (name, _) in enumerate(ONLINE_SOURCES)}
+    scored = sorted(
+        cands,
+        key=lambda c: (
+            -sum(1 for other in cands if rel(other["close"], c["close"]) <= CROSS_CHECK_TOL),
+            priority.get(c["name"], 99),
+        ),
+    )
+    chosen = scored[0]
+    conflicts = [
+        f"{c['name']}={c['close']:.4f} 与 {chosen['name']}={chosen['close']:.4f} "
+        f"相差 {rel(c['close'], chosen['close']) * 100:.2f}%"
+        for c in cands
+        if c is not chosen and rel(c["close"], chosen["close"]) > CROSS_CHECK_TOL
+    ]
+    return chosen, conflicts
+
+
+def update_one(code: str, target: date) -> dict:
+    """补齐单个标的到 target 的行情，并返回本次用到的行情源信息。"""
     path = RAW / f"{code}.csv"
     if not path.exists():
         bootstrap_full_history(code, target)
@@ -287,53 +345,59 @@ def update_one(code: str, target: date) -> date:
     if valid.empty:
         raise RuntimeError(f"{code} 在 {target} 之前没有任何有效行情")
     last = valid["date"].max().date()
+    info = {"code": code, "source": None, "online": [], "manual": False, "conflict": None}
 
     if last < target:
         # 往前多取几天，便于校验复权衔接
         probe_start = last - timedelta(days=5)
-        errors = []
-        for name, fn in SOURCES:
+        errors, cands = [], []
+        for name, fn in ONLINE_SOURCES:
             try:
-                new = _attempt(fn, code, probe_start, target)
-                # 用 merge 而不是 join：join 的 suffixes 参数只有 pandas 3.x 支持，
-                # 容器内是 pandas 2.2，会抛 "unexpected keyword argument 'suffixes'"
-                overlap = valid.set_index("date")[["close"]].merge(
-                    new.set_index("date")[["close"]],
-                    left_index=True, right_index=True,
-                    suffixes=("", "_new"), how="inner",
-                )
-                if not overlap.empty:
-                    diff = (overlap["close"] - overlap["close_new"]).abs().max()
-                    if diff > 0.005:
-                        raise RuntimeError(f"与本地历史不连续（最大收盘差 {diff:.4f}）")
-                add = new[new["date"] > pd.Timestamp(last)]
-                if add.empty:
-                    raise RuntimeError(f"未返回 {last} 之后的行情")
-                merged = pd.concat([old, add], ignore_index=True)
-                merged = merged.drop_duplicates("date", keep="last").sort_values("date")
-                merged.to_csv(path, index=False, encoding="utf-8-sig")
+                cands.append(_fetch_candidate(name, fn, code, probe_start, target, valid, last))
                 SOURCE_LOG.append({"code": code, "source": name, "ok": True, "error": None})
-                print(f"    [{code}] 补抓 {last}~{target} 使用 {name}")
-                break
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 msg = str(exc)[:180]
                 SOURCE_LOG.append({"code": code, "source": name, "ok": False, "error": msg})
                 errors.append(f"{name}={msg}")
+
+        info["online"] = [c["name"] for c in cands]
+        if cands:
+            chosen, conflicts = _cross_check(cands)
+            if conflicts:
+                info["conflict"] = "；".join(conflicts)
+                print(f"    [WARN] {code} 多源收盘价不一致：{info['conflict']}（已采用 {chosen['name']}）")
         else:
-            raise RuntimeError("全部行情源都无法补齐数据：" + "；".join(errors))
+            # 在线源全部失败：只能人工补数（不参与交叉校验）
+            try:
+                chosen = _fetch_candidate("manual", fetch_manual, code, probe_start, target, valid, last)
+                SOURCE_LOG.append({"code": code, "source": "manual", "ok": True, "error": None})
+                info["manual"] = True
+            except Exception as exc:  # noqa: BLE001
+                msg = str(exc)[:180]
+                SOURCE_LOG.append({"code": code, "source": "manual", "ok": False, "error": msg})
+                raise RuntimeError("全部行情源都无法补齐数据：" + "；".join(errors + [f"manual={msg}"]))
+
+        info["source"] = chosen["name"]
+        merged = pd.concat([old, chosen["add"]], ignore_index=True)
+        merged = merged.drop_duplicates("date", keep="last").sort_values("date")
+        merged.to_csv(path, index=False, encoding="utf-8-sig")
+        used = "manual（人工补数）" if info["manual"] else f"{chosen['name']}，在线源 {len(info['online'])} 个"
+        print(f"    [{code}] 补抓 {last}~{target} 使用 {used}")
         time.sleep(0.4)
 
     cur = pd.read_csv(path, parse_dates=["date"])
     have = cur[cur["date"] == pd.Timestamp(target)]
     if have.empty or have[["open", "close"]].isna().any().any():
         raise RuntimeError(f"{code} 缺少 {target} 的开盘/收盘价")
-    return target
+    return info
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="S8 每日数据更新 + 导出次日目标")
     parser.add_argument("--date", help="期末交易日 YYYYMMDD，默认按当前时间推断")
     parser.add_argument("--also-copy", help="导出后同时复制到的路径（例如网站根目录 s8.json）")
+    parser.add_argument("--allow-single-source", action="store_true",
+                        help="只拿到 1 个行情源时也生成仓位（需人工确认行情无误后使用）")
     args = parser.parse_args()
 
     target = (
@@ -346,14 +410,28 @@ def main() -> None:
         raise SystemExit(f"[ERROR] 策略加载失败：{exc}") from exc
     print(f"[1/3] 期末交易日 = {target}；策略文件 = {strategy.__file__}")
 
-    failures = []
+    failures, infos = [], []
     for code in codes:
         try:
-            update_one(code, target)
+            infos.append(update_one(code, target))
             print(f"  [OK] {code} {target} 行情就绪")
         except Exception as exc:
             failures.append((code, str(exc)))
             print(f"  [FAIL] {code}: {exc}")
+
+    online_union = sorted({name for info in infos for name in info["online"]})
+    counts = [len(info["online"]) for info in infos]
+    summary = {
+        "sources": len(online_union),
+        "source_names": online_union,
+        "online_min": min(counts) if counts else 0,
+        "single_source_codes": [info["code"] for info in infos if len(info["online"]) == 1],
+        "manual_codes": [info["code"] for info in infos if info["manual"]],
+        "conflicts": [{"code": info["code"], "detail": info["conflict"]}
+                      for info in infos if info["conflict"]],
+        "allow_single_source": bool(args.allow_single_source),
+    }
+    print("[SOURCES] " + json.dumps(summary, ensure_ascii=False))
 
     if failures:
         print("\n[ERROR] 以下标的拿不到期末日行情，终止，不生成次日仓位：")
@@ -367,6 +445,27 @@ def main() -> None:
         print('  {"160723": {"date": "%s", "open": 2.20, "close": 2.21}}' % target)
         print("  支持同标的数组多行；high/low/volume/amount 可省略。填好后重新运行本脚本。")
         sys.exit(2)
+
+    n_sources = summary["sources"]
+    # 手动补数属于用户自己确认过的数据，不算“无交叉校验的在线单源”，无需再放行
+    manual_only = n_sources == 0 and bool(summary["manual_codes"])
+    if n_sources <= 1 and not manual_only and not args.allow_single_source:
+        print("\n[PAUSED] 本次只有 %d 个行情源可用（%s），缺少交叉校验，已暂停生成仓位。"
+              % (n_sources, "、".join(online_union) or "无"))
+        print("  请确认该源行情无误后，手动放行：python s8_daily.py --allow-single-source")
+        sys.exit(3)
+    if manual_only:
+        print("\n[WARN] 全部行情来自手动补数（data/manual_quotes.json），按人工确认执行。")
+    if n_sources == 2:
+        print("\n[WARN] 本次仅 2 个行情源可用（%s），将执行回测，但没有第三个源可交叉校验。"
+              % "、".join(online_union))
+    if n_sources <= 1 and args.allow_single_source:
+        print("\n[WARN] 已按人工放行使用单源行情（%s），请注意核对收盘价。"
+              % ("、".join(online_union) or "手动补数"))
+    if summary["single_source_codes"]:
+        print("[WARN] 以下标的只有一个源可用：%s" % "、".join(summary["single_source_codes"]))
+    for item in summary["conflicts"]:
+        print("[WARN] %s 多源收盘价不一致：%s" % (item["code"], item["detail"]))
 
     print("[2/3] 数据齐全，重跑回测并导出")
     data = strategy.run()
