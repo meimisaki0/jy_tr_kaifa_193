@@ -7396,7 +7396,7 @@
             return (arr || []).filter(x => x.code === code)
                 .reduce((a, x) => a + (Number(x.weight) || 0), 0);
         }
-        function buildS8Text(data) {
+        function buildS8Text(data, plan) {
             const nx = (data && data.next) || {};
             const layers = nx.layers || {};
             const base = layers.base || [];
@@ -7409,6 +7409,20 @@
             const section = k => "| **" + k + "** |  |";
             const blank = () => "|  |  |";
 
+            const hasOrders = !plan || plan.hasOrders !== false;
+            const endLabel = (plan && plan.end) || (data && data.meta && data.meta.end) || "—";
+            const nextLabel = (plan && plan.next) || nx.date || "—";
+
+            lines.push(row("期末日期（已收盘）", endLabel));
+            lines.push(row("期末日期次日", nextLabel));
+            lines.push("| --- | --- |");
+            if (!hasOrders) {
+                lines.push(blank());
+                lines.push(row("次日目标仓位", "无下单数据（行情只到 " + ((plan && plan.dataEnd) || "—")
+                    + "，尚未生成 " + ((plan && plan.next) || "次日") + " 的仓位）"));
+                return lines.join("\n");
+            }
+
             const hasLayers = ["base", "sweep", "mid", "short"].some(k => Array.isArray(layers[k]));
             if (!hasLayers) {
                 const targets = nx.targets || {};
@@ -7420,9 +7434,6 @@
                     return { code: code, label: ((meta.alias || meta.name || "") + " " + code).trim(), weight: Number(targets[code]) || 0 };
                 });
                 rows.sort((a, b2) => (b2.weight - a.weight) || (a.code < b2.code ? -1 : a.code > b2.code ? 1 : 0));
-                lines.push(row("期末日期（已收盘）", (data.meta && data.meta.end) || "—"));
-                lines.push(row("期末日期次日", nx.date || "—"));
-                lines.push("| --- | --- |");
                 lines.push(blank());
                 lines.push(section("次日目标仓位"));
                 rows.forEach(it => lines.push(row(it.label, s8Pct(it.weight))));
@@ -7431,9 +7442,6 @@
                 return lines.join("\n");
             }
 
-            lines.push(row("期末日期（已收盘）", (data.meta && data.meta.end) || "—"));
-            lines.push(row("期末日期次日", nx.date || "—"));
-            lines.push("| --- | --- |");
             lines.push(blank());
             lines.push(section("长线（底仓，" + base.length + " 个）"));
             base.forEach(it => {
@@ -7572,7 +7580,7 @@
                 s8RenderSources(st);
                 if (st.errors && st.errors.length) {
                     s8ShowWarn(st.errors.join("；")
-                        + (st.stale ? "。请运行 s8_daily.py 更新数据并部署（服务器只读探测，不改写仓位）。" : "")
+                        + (st.stale ? "。当前无下单数据，请等待自动刷新或重跑 s8_daily.py。" : "")
                         + "。若全部行情源失效，可用下方「手动补数」生成 manual_quotes.json 后运行 s8-update.ps1。");
                 } else {
                     s8ShowWarn("");
@@ -7596,35 +7604,40 @@
             return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")
                 + "-" + String(d.getDate()).padStart(2, "0");
         }
-        // 按 A 股收盘时间（15:00，留 5 分钟）推算“期末日应有的次日”
-        function s8ExpectedNextDate() {
+        // 按 A 股收盘时间（15:00，留 5 分钟）推算“最新已收盘交易日”及其下一交易日
+        function s8ExpectedDates() {
             const now = new Date();
             const cn = new Date(now.getTime() + (now.getTimezoneOffset() + 480) * 60000);
             const base = new Date(cn.getFullYear(), cn.getMonth(), cn.getDate());
             const afterClose = cn.getHours() > 15 || (cn.getHours() === 15 && cn.getMinutes() >= 5);
-            if (!afterClose) base.setDate(base.getDate() - 1);
-            do { base.setDate(base.getDate() + 1); }
-            while (base.getDay() === 0 || base.getDay() === 6);
-            return s8Ymd(base);
+            if (!afterClose || base.getDay() === 0 || base.getDay() === 6) {
+                do { base.setDate(base.getDate() - 1); }
+                while (base.getDay() === 0 || base.getDay() === 6);
+            }
+            const end = s8Ymd(base);
+            const nxt = new Date(base.getTime());
+            do { nxt.setDate(nxt.getDate() + 1); }
+            while (nxt.getDay() === 0 || nxt.getDay() === 6);
+            return { end: end, next: s8Ymd(nxt) };
         }
-        function s8CheckFresh(data) {
+        // 下单数据是否可用：最新已收盘交易日必须有对应的次日目标仓位
+        function s8OrderState(data) {
             const nx = (data && data.next) || {};
-            const end = (data && data.meta && data.meta.end) || "";
-            const got = nx.date || "";
-            const expect = s8ExpectedNextDate();
+            const dataEnd = (data && data.meta && data.meta.end) || "";
+            const dataNext = nx.date || "";
+            const exp = s8ExpectedDates();
+            const hasOrders = !!dataNext && dataNext >= exp.next && dataEnd >= exp.end;
             const warn = document.getElementById("s8Warn");
-            const stale = got && got < expect;
-            if (stale) {
-                s8ShowWarn("行情未更新：期末只有 " + (end || "—")
-                    + "，算出的次日是 " + got + "，应为 " + expect
-                    + "。说明缺少 " + (end || "期末") + " 之后的收盘行情，"
-                    + "请先运行 s8_daily.py 更新数据后再部署。");
-            } else if (warn && warn.textContent.indexOf("行情未更新") === 0) {
+            if (!hasOrders) {
+                s8ShowWarn("无下单数据：" + exp.end + " 已收盘，但没有 " + exp.next
+                    + " 的目标仓位（当前数据期末 " + (dataEnd || "—") + "，次日 " + (dataNext || "—")
+                    + "）。请更新行情后重跑 s8_daily.py，或等待服务器自动刷新。");
+            } else if (warn && warn.textContent.indexOf("无下单数据") === 0) {
                 s8ShowWarn("");
             }
             const st = document.getElementById("s8Status");
-            if (st) st.classList.toggle("s8-stale", !!stale);
-            return !stale;
+            if (st) st.classList.toggle("s8-stale", !hasOrders);
+            return { hasOrders: hasOrders, end: exp.end, next: exp.next, dataEnd: dataEnd, dataNext: dataNext };
         }
         let s8RawMarkdown = "";
         function s8RenderMarkdown(md) {
@@ -7664,13 +7677,13 @@
                     const strategyName = data.strategy || (data.meta && data.meta.name) || "未命名策略";
                     title.textContent = "回测输出（" + strategyName + " 次日目标）";
                 }
-                const fresh = s8CheckFresh(data);
-                s8RawMarkdown = buildS8Text(data);
+                const plan = s8OrderState(data);
+                s8RawMarkdown = buildS8Text(data, plan);
                 s8RenderMarkdown(s8RawMarkdown);
                 const stamp = data.generated_at
                     ? "更新于 " + String(data.generated_at).replace("T", " ").slice(0, 16)
                     : "已更新";
-                setS8Status((fresh ? "" : "数据过期 · ") + stamp);
+                setS8Status((plan.hasOrders ? "下单数据可用" : "无下单数据") + " · " + stamp);
             } catch (e) {
                 s8RawMarkdown = "";
                 el.textContent = "加载 s8.json 失败：" + (e && e.message ? e.message : e);
