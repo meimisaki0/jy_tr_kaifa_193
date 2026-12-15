@@ -345,7 +345,8 @@ def update_one(code: str, target: date) -> dict:
     if valid.empty:
         raise RuntimeError(f"{code} 在 {target} 之前没有任何有效行情")
     last = valid["date"].max().date()
-    info = {"code": code, "source": None, "online": [], "manual": False, "conflict": None}
+    info = {"code": code, "source": None, "online": [], "manual": False,
+            "conflict": None, "needed": last < target}
 
     if last < target:
         # 往前多取几天，便于校验复权衔接
@@ -420,12 +421,14 @@ def main() -> None:
             print(f"  [FAIL] {code}: {exc}")
 
     online_union = sorted({name for info in infos for name in info["online"]})
-    counts = [len(info["online"]) for info in infos]
+    fetched = [info for info in infos if info["needed"]]
+    counts = [len(info["online"]) for info in fetched]
     summary = {
         "sources": len(online_union),
         "source_names": online_union,
         "online_min": min(counts) if counts else 0,
-        "single_source_codes": [info["code"] for info in infos if len(info["online"]) == 1],
+        "fetched_codes": len(fetched),
+        "single_source_codes": [info["code"] for info in fetched if len(info["online"]) == 1],
         "manual_codes": [info["code"] for info in infos if info["manual"]],
         "conflicts": [{"code": info["code"], "detail": info["conflict"]}
                       for info in infos if info["conflict"]],
@@ -449,11 +452,14 @@ def main() -> None:
     n_sources = summary["sources"]
     # 手动补数属于用户自己确认过的数据，不算“无交叉校验的在线单源”，无需再放行
     manual_only = n_sources == 0 and bool(summary["manual_codes"])
-    if n_sources <= 1 and not manual_only and not args.allow_single_source:
+    # 没有抓取动作（行情本来就齐）时不存在单源风险
+    if fetched and n_sources <= 1 and not manual_only and not args.allow_single_source:
         print("\n[PAUSED] 本次只有 %d 个行情源可用（%s），缺少交叉校验，已暂停生成仓位。"
               % (n_sources, "、".join(online_union) or "无"))
         print("  请确认该源行情无误后，手动放行：python s8_daily.py --allow-single-source")
         sys.exit(3)
+    if not fetched:
+        print("\n[INFO] 所有标的行情已是最新，本次没有抓取动作。")
     if manual_only:
         print("\n[WARN] 全部行情来自手动补数（data/manual_quotes.json），按人工确认执行。")
     if n_sources == 2:
