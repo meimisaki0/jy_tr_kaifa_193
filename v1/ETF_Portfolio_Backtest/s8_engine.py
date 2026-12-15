@@ -10,7 +10,7 @@
 不依赖任何 _tmp_* 脚本，只依赖 config / strategy4 / metrics / signals。
 
 S8 规则（审计口径）：
-    底仓  20% 513100 长持 + 30% 501225（收盘 > MA32 才持有，否则 0）
+    底仓  20% 513100（每日拉回 20%）+ 30% 501225（收盘 > MA32 才持有，否则 0）
     中线  40%，N/K/O/A 四池每周选近5日涨幅第一，按周线 MACD state(0/0.5/1) 缩放
     短线  10%，每日选股，按日线 MACD state(0/0.5/1) 缩放
     补仓  当 513100 日收盘同时 > EMA8 与 EMA13 时，把全部剩余现金买入 513100
@@ -264,7 +264,6 @@ def simulate(
     frozen_ym = None
     current_ym = None
     month_peak = float(INITIAL_CAPITAL)
-    prev_scale: dict[str, float] = {}
     freeze_events: list[dict] = []
     frozen_days = 0
     sleeve_snapshot: dict | None = None
@@ -282,7 +281,6 @@ def simulate(
             if frozen and frozen_ym != ym:
                 frozen = False
                 frozen_ym = None
-                prev_scale = {c: -999.0 for c in base_weights}
 
         if frozen:
             clear_all(date)
@@ -304,17 +302,13 @@ def simulate(
 
         nav_open = cash + sum(held(c) * mark_open[c] for c in assets)
 
-        # 1) 底仓
+        # 1) 底仓：每日按 w×scale×开盘净值拉回目标，避免建仓后随价格漂移
         for code, w in base_weights.items():
             if w <= 0:
                 continue
             scale = 1.0
             if base_scales and code in base_scales:
                 scale = float(base_scales[code][i])
-            changed = (i == 0) or (code not in prev_scale) or (scale != prev_scale[code])
-            prev_scale[code] = scale
-            if not changed:
-                continue
             price = open_df.at[date, code]
             if pd.isna(price):
                 continue
@@ -428,7 +422,7 @@ def next_targets(
             "code": code, "alias": ASSET_ALIAS.get(code, code),
             "name": ASSET_NAMES.get(code, code),
             "weight": weight, "enabled": scale > 0,
-            "rule": ("收盘 > MA32" if code == FEE else "长持"),
+            "rule": ("收盘 > MA32" if code == FEE else "每日拉回 20%"),
         })
         totals["base"] += weight
 
