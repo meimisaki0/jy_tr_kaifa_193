@@ -237,6 +237,27 @@ const s8RunState = {
   // 多源交叉校验结果：[SOURCES] 摘要、是否因单源暂停、是否人工放行
   sources_meta: null, need_single_approval: false, allow_single: false,
 };
+// 运行状态落盘：容器重启（重新部署）后仍能立刻告诉前端是否需要人工放行
+const S8_STATE_FILE = path.join(os.tmpdir(), 's8state.json');
+function s8LoadState() {
+  try {
+    const fs = require('fs');
+    const saved = JSON.parse(fs.readFileSync(S8_STATE_FILE, 'utf8'));
+    ['last_at', 'last_ok', 'last_error', 'sources_meta', 'need_single_approval', 'allow_single']
+      .forEach(k => { if (k in saved) s8RunState[k] = saved[k]; });
+  } catch (e) { /* 首次运行或文件损坏时忽略 */ }
+}
+function s8SaveState() {
+  try {
+    const fs = require('fs');
+    fs.writeFileSync(S8_STATE_FILE, JSON.stringify({
+      last_at: s8RunState.last_at, last_ok: s8RunState.last_ok, last_error: s8RunState.last_error,
+      sources_meta: s8RunState.sources_meta, need_single_approval: s8RunState.need_single_approval,
+      allow_single: s8RunState.allow_single,
+    }));
+  } catch (e) { /* 落盘失败不影响主流程 */ }
+}
+s8LoadState();
 const S8_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
 
 function s8CopyTree(src, dst) {
@@ -387,6 +408,7 @@ async function s8RunRefresh(opts) {
       const m = out.match(/\[SOURCES\]\s*(\{[\s\S]*\})/);
       if (m) { try { s8RunState.sources_meta = JSON.parse(m[1]); } catch (e) { /* 保留上一次摘要 */ } }
       s8RunState.need_single_approval = code === 3;
+      s8SaveState();
       resolve({ ok: code === 0, code: code, stdout: out.slice(-2000), stderr: err.slice(-1500) });
     });
   });
