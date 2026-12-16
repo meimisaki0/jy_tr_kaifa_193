@@ -7,7 +7,8 @@ S8_END_DATE 传入。只替换策略文件即可，无需修改日报、Node 服
 流程：
     1. 确定目标交易日（今日 15:05 后取今日，否则取上一个工作日）
     2. 按策略 CODES 检查并补齐行情，多源可用时交叉校验收盘价；
-       3 源正常，2 源执行并提示，1 源需 --allow-single-source 人工放行，0 源报错
+       在线源 ≥3 正常，2 源执行并提示，1 源需 --allow-single-source 人工放行，0 源报错
+       （在线源：腾讯 / 万得 Wind / 新浪 / 东方财富，共 4 个）
     3. 调用策略 run()，校验最小输出契约后写 web/s8.json
 
 用法：
@@ -192,6 +193,108 @@ def fetch_sina(code: str, start: date, end: date) -> pd.DataFrame:
     return df
 
 
+def fetch_wind(code: str, start: date, end: date) -> pd.DataFrame:
+    """万得 Wind AIFin（第 4 个在线源）：HTTP 直连 MCP 端点取场内基金/ETF 日 K。
+
+    无需本地 Wind 终端，容器内纯 Python urllib 即可调用；鉴权用环境变量
+    WIND_API_KEY（Bearer）。返回前复权日 K，与腾讯/新浪/东财同口径，可参与交叉
+    校验。取不到数据或鉴权失败时抛 RuntimeError，由调用方按“源失败”降级，不影响
+    其它源；因此 WIND_API_KEY 缺失/过期时整套流程仍照常运行。
+    """
+    import urllib.error
+    import urllib.request
+
+    token = os.environ.get("WIND_API_KEY", "").strip()
+    if not token:
+        raise RuntimeError("未配置 WIND_API_KEY")
+    windcode = code + (".SH" if code.startswith(("5", "6")) else ".SZ")
+    endpoint = "https://mcp.wind.com.cn/vserver_fund_data/mcp/"
+    headers = {
+        "Authorization": "Bearer " + token,
+        "Accept": "application/json, text/event-stream",
+        "Content-Type": "application/json",
+    }
+    params = {
+        "name": "get_fund_kline",
+        "arguments": {
+            "windcode": windcode,
+            "begin_date": start.strftime("%Y%m%d"),
+            "end_date": end.strftime("%Y%m%d"),
+            "period": "10",   # 日 K；与其它源日线对齐
+            "aftime": "0",    # 前复权，与 tencent/sina/em 的 qfq 对齐
+        },
+        "_meta": {"clientVersion": "s8_daily"},
+    }
+    body = json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+    ).encode("utf-8")
+    req = urllib.request.Request(endpoint, data=body, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            text = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = exc.read().decode("utf-8", "replace")[:200]
+        except Exception:  # noqa: BLE001
+            pass
+        raise RuntimeError(f"Wind HTTP {exc.code}: {detail}") from exc
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"Wind 请求失败: {exc}") from exc
+
+    # 响应可能是 SSE（取最后一行 data:）或纯 JSON
+    if text.lstrip().startswith("{"):
+        payload = json.loads(text)
+    else:
+        last = None
+        for line in text.splitlines():
+            if line.startswith("data: "):
+                last = line[6:]
+        if not last:
+            raise RuntimeError("Wind 响应格式无法识别")
+        payload = json.loads(last)
+
+    if not isinstance(payload, dict):
+        raise RuntimeError("Wind 响应非对象")
+    if payload.get("error"):
+        raise RuntimeError(f"Wind 调用错误: {payload['error']}")
+    result = payload.get("result") or {}
+    if result.get("isError"):
+        raise RuntimeError(f"Wind 工具错误: {json.dumps(result, ensure_ascii=False)[:200]}")
+    content = result.get("content") or []
+    inner_text = content[0].get("text") if content and isinstance(content[0], dict) else None
+    if not inner_text:
+        raise RuntimeError("Wind 返回空内容")
+    try:
+        inner = json.loads(inner_text)
+    except (ValueError, TypeError) as exc:
+        raise RuntimeError(f"Wind 内容解析失败: {exc}") from exc
+    if not isinstance(inner, dict) or inner.get("error"):
+        err = inner.get("error") if isinstance(inner, dict) else inner
+        raise RuntimeError(f"Wind 业务错误: {err}")
+    data = inner.get("data") or {}
+    columns = [c.get("name") for c in data.get("columns", []) if isinstance(c, dict)]
+    rows = data.get("rows") or []
+    if not columns or not rows:
+        raise RuntimeError("Wind 接口返回空数据")
+    df = pd.DataFrame(rows, columns=columns)
+    # Wind 日期带时区（2026-12-15T00:00:00.000+08:00），截成 YYYY-MM-DD 保持与
+    # 本地历史（无时区）一致，否则 merge/比较会因 tz 不匹配而失效
+    if "TIME" in df.columns:
+        df["TIME"] = df["TIME"].astype(str).str[:10]
+    # Wind 数值列都是字符串，先转数字再交给 _normalize
+    for col in ("OPEN", "MATCH", "HIGH", "LOW", "TURNOVER", "VOLUME"):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    df = _normalize(df, {
+        "TIME": "date", "OPEN": "open", "MATCH": "close",
+        "HIGH": "high", "LOW": "low", "TURNOVER": "amount", "VOLUME": "volume",
+    })
+    if df.empty:
+        raise RuntimeError("Wind 未返回该区间数据")
+    return df
+
+
 def fetch_manual(code: str, start: date, end: date) -> pd.DataFrame:
     """最终兜底：所有在线源都失败/数据不可靠时，使用人工填写的行情。
 
@@ -249,9 +352,11 @@ def _attempt(fn, code: str, start: date, end: date) -> pd.DataFrame:
     return _retry(lambda: fn(code, start, end))
 
 
-#: 行情源优先级：腾讯 -> 新浪 -> 东方财富；每个源独立记录成功/失败
-#: 东财对同一 IP 的限流最重，放在在线源最后，避免前两个源可用时白白触发限流
-ONLINE_SOURCES = (("tencent", fetch_tx), ("sina", fetch_sina), ("eastmoney", fetch_em))
+#: 行情源优先级：腾讯 -> 万得(Wind) -> 新浪 -> 东方财富；每个源独立记录成功/失败
+#: Wind 是权威交易所行情且稳定，放在第二位做交叉校验；东财对同一 IP 的限流最重，
+#: 放在在线源最后，避免前面的源可用时白白触发限流
+ONLINE_SOURCES = (("tencent", fetch_tx), ("wind", fetch_wind),
+                  ("sina", fetch_sina), ("eastmoney", fetch_em))
 #: manual 是最终兜底：全部在线源失败、或所有源数据与本地历史对不上（不可靠）时，允许人工填写
 SOURCES = ONLINE_SOURCES + (("manual", fetch_manual),)
 SOURCE_LOG: list[dict] = []
