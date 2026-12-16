@@ -15,6 +15,9 @@ const SOURCES = [
         ]
     },
     {
+        id: 'wind', name: '万得'
+    },
+    {
         id: 'eastmoney', name: '东方财富',
         referer: 'https://quote.eastmoney.com/',
         secid: c => (c.startsWith('5') || c.startsWith('6') ? '1.' : '0.') + c,
@@ -89,6 +92,27 @@ async function httpGet(url, timeoutMs, referer) {
     }
 }
 
+async function httpPost(url, body, timeoutMs, token) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    try {
+        const res = await fetch(url, {
+            method: 'POST',
+            signal: ctrl.signal,
+            headers: {
+                'Authorization': 'Bearer ' + token,
+                'Accept': 'application/json, text/event-stream',
+                'Content-Type': 'application/json'
+            },
+            body
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return await res.text();
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 function tailDatesFromRows(rows) {
     // rows: [{date, close}] 已按日期升序
     const valid = rows.filter(r => r.close != null && isFinite(Number(r.close)));
@@ -100,7 +124,7 @@ const probe = {
     async tencent(code) {
         const end = new Date();
         const start = new Date(end.getTime() - 12 * 86400000);
-        const s = SOURCES[0];
+        const s = SOURCES.find(x => x.id === 'tencent');
         const query = s.secid(code) + ',day,' + ymd(start) + ',' + ymd(end) + ',12,qfq';
         return tryHosts(s.hosts, async host => {
             const text = await httpGet(host + query, 10000, s.referer);
@@ -116,7 +140,7 @@ const probe = {
     async eastmoney(code) {
         const end = compact(new Date());
         const start = compact(new Date(Date.now() - 12 * 86400000));
-        const s = SOURCES[1];
+        const s = SOURCES.find(x => x.id === 'eastmoney');
         const query = s.secid(code) + '&fields1=f1,f2,f3&fields2=f51,f53&klt=101&fqt=1&beg=' + start + '&end=' + end;
         return tryHosts(s.hosts, async host => {
             const text = await httpGet(host + query, 10000, s.referer);
@@ -131,7 +155,7 @@ const probe = {
         });
     },
     async sina(code) {
-        const s = SOURCES[2];
+        const s = SOURCES.find(x => x.id === 'sina');
         const query = s.secid(code) + '&scale=240&ma=no&datalen=12';
         return tryHosts(s.hosts, async host => {
             const text = await httpGet(host + query, 10000, s.referer);
@@ -142,6 +166,53 @@ const probe = {
             const rows = arr.map(r => ({ date: r.day, close: Number(r.close) }));
             return tailDatesFromRows(rows);
         });
+    },
+    async wind(code) {
+        const token = (process.env.WIND_API_KEY || '').trim();
+        if (!token) throw new Error('未配置 WIND_API_KEY');
+        const windcode = code + ((code.startsWith('5') || code.startsWith('6')) ? '.SH' : '.SZ');
+        const end = compact(new Date());
+        const start = compact(new Date(Date.now() - 12 * 86400000));
+        const body = JSON.stringify({
+            jsonrpc: '2.0', id: 1, method: 'tools/call',
+            params: {
+                name: 'get_fund_kline',
+                arguments: { windcode, begin_date: start, end_date: end, period: '10', aftime: '0' },
+                _meta: { clientVersion: 's8-probe' }
+            }
+        });
+        const text = await httpPost('https://mcp.wind.com.cn/vserver_fund_data/mcp/', body, 15000, token);
+        let payload;
+        if (text.trimStart().startsWith('{')) {
+            payload = JSON.parse(text);
+        } else {
+            let last = null;
+            for (const line of text.split(/\r?\n/)) {
+                if (line.startsWith('data: ')) last = line.slice(6);
+            }
+            if (!last) throw new Error('Wind 响应格式无法识别');
+            payload = JSON.parse(last);
+        }
+        if (!payload || typeof payload !== 'object') throw new Error('Wind 响应非对象');
+        if (payload.error) throw new Error('Wind 调用错误: ' + JSON.stringify(payload.error));
+        const result = payload.result || {};
+        if (result.isError) throw new Error('Wind 工具错误');
+        const innerText = (result.content && result.content[0] && result.content[0].text) || null;
+        if (!innerText) throw new Error('Wind 返回空内容');
+        let inner;
+        try { inner = JSON.parse(innerText); } catch (e) { throw new Error('Wind 内容解析失败'); }
+        if (!inner || typeof inner !== 'object' || inner.error) {
+            throw new Error('Wind 业务错误: ' + JSON.stringify((inner && inner.error) || inner));
+        }
+        const data = inner.data || {};
+        const rows = data.rows || [];
+        if (!rows.length) throw new Error('Wind 接口返回空数据');
+        const cols = (data.columns || []).map(c => c && c.name);
+        const iTime = cols.indexOf('TIME');
+        const iMatch = cols.indexOf('MATCH');
+        if (iTime < 0 || iMatch < 0) throw new Error('Wind 返回缺少 TIME/MATCH 列');
+        const out = rows.map(r => ({ date: String(r[iTime]).slice(0, 10), close: Number(r[iMatch]) }));
+        return tailDatesFromRows(out);
     }
 };
 
