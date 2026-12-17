@@ -21,6 +21,7 @@ S8 规则（审计口径）：
 from __future__ import annotations
 
 import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -76,6 +77,11 @@ CATEGORY_CODES = {
 }
 POOL_LABEL = {"N": "纳指池", "K": "A股科技池", "O": "原油池", "A": "黄金池"}
 
+#: S8风：月线风控只作用于这两个标的；月K盘中(含未收盘当月)收盘同时低于月线 EMA8、EMA13 时最终仓位×0.5
+RISK_CODES = (BASE, FEE)
+RISK_FACTOR = 0.5
+RISK_RULE = "513100 / 501225 月K盘中(含未收盘当月)收盘 < 月线EMA8 且 < 月线EMA13 时，最终仓位×0.5"
+
 
 # ---------------------------------------------------------------- 基础工具
 
@@ -130,6 +136,80 @@ def rule_signal(close_full: pd.Series, calendar, dates, rule) -> pd.Series:
     return _to_exec(raw.astype(float), calendar, dates, 0.0).astype(bool)
 
 
+# ---------------------------------------------------------------- 月线风控（S8风）
+def _monthly_risk_raw(code: str, dates: pd.DatetimeIndex):
+    """逐日判断月线风控：当日收盘价作为「未收盘当月」的临时月K收盘，
+    计算含当月的月线 EMA8/EMA13；收盘同时低于两条 EMA 记为触发。
+
+    返回 (raw_signal: bool Series index=评估交易日, last_info: dict)。
+    raw_signal 在 T 日收盘后可知，T+1 开盘生效。
+    """
+    path = Path(__file__).resolve().parent / "data" / "raw" / f"{code}.csv"
+    df = pd.read_csv(path, parse_dates=["date"])
+    close = (
+        df.dropna(subset=["close"])
+        .set_index("date")["close"]
+        .astype(float)
+        .sort_index()
+        .loc[: dates[-1]]
+    )
+    if close.empty:
+        raise RuntimeError(f"{code} 没有可用行情，无法计算月线风控")
+    monthly = close.resample("ME").last().dropna()
+    e8 = monthly.ewm(span=8, adjust=False).mean()
+    e13 = monthly.ewm(span=13, adjust=False).mean()
+    months = monthly.index.to_period("M")
+
+    # 评估日：从 dates 首日的上一交易日开始（供 shift 到首日），到 dates 最后一日
+    left = max(close.index.searchsorted(dates[0], side="left") - 1, 0)
+    right = close.index.searchsorted(dates[-1], side="right")
+    eval_days = close.index[left:right]
+    if len(eval_days) == 0:
+        raise RuntimeError(f"{code} 在回测区间内没有行情，无法计算月线风控")
+
+    raw = pd.Series(False, index=eval_days)
+    last_detail = {"price": None, "ema8": None, "ema13": None, "risk": False}
+    for t in eval_days:
+        px = float(close.loc[t])
+        ym = t.to_period("M")
+        k = months.searchsorted(ym, side="left")  # 严格早于当月的已完成月份数
+        if k > 0:
+            prev_idx = monthly.index[k - 1]
+            e8p = float(e8.loc[prev_idx])
+            e13p = float(e13.loc[prev_idx])
+            e8t = e8p + (px - e8p) * 2.0 / (8 + 1)
+            e13t = e13p + (px - e13p) * 2.0 / (13 + 1)
+        else:
+            e8t = e13t = px
+        hit = (px < e8t) and (px < e13t)
+        raw.loc[t] = hit
+        if t == eval_days[-1]:
+            last_detail = {
+                "price": px, "ema8": float(e8t), "ema13": float(e13t), "risk": bool(hit),
+            }
+    return raw, last_detail
+
+
+def build_monthly_risk(dates: pd.DatetimeIndex, codes=RISK_CODES):
+    """返回 (exec_factors, last_factors, last_details)。
+
+    exec_factors: DataFrame(index=dates, columns=codes)，值为 1.0/0.5；
+                  T 日收盘信号已顺延到下一交易日，直接用于 T 日开盘调仓。
+    last_factors: {code: 1.0/0.5}，按最后日期收盘计算，供次日目标使用。
+    last_details: 每个标的最后日期的收盘价与月线 EMA8/EMA13 值。
+    """
+    exec_factors = pd.DataFrame(1.0, index=dates, columns=list(codes))
+    last_factors: dict[str, float] = {}
+    last_details: dict[str, dict] = {}
+    for code in codes:
+        raw, detail = _monthly_risk_raw(code, dates)
+        exec_sig = raw.shift(1).reindex(dates).ffill().fillna(False).astype(bool)
+        exec_factors[code] = np.where(exec_sig.to_numpy(), RISK_FACTOR, 1.0)
+        last_factors[code] = RISK_FACTOR if detail["risk"] else 1.0
+        last_details[code] = detail
+    return exec_factors, last_factors, last_details
+
+
 # ---------------------------------------------------------------- 回测核心
 def simulate(
     open_df: pd.DataFrame,
@@ -146,8 +226,10 @@ def simulate(
     sweep_gate: np.ndarray | None = None,
     sweep_exit: bool = True,
     monthly_mdd_threshold: float | None = None,
+    risk_factors: pd.DataFrame | None = None,
 ) -> dict:
-    """执行 S8 逐日回测；monthly_mdd_threshold 为 None 时不做月内熔断。"""
+    """执行 S8 逐日回测；monthly_mdd_threshold 为 None 时不做月内熔断。
+    risk_factors: index=dates, columns=标的代码，值为 1.0/0.5 的月线风控系数。"""
     base_weights = dict(base_weights or BASE_WEIGHTS)
     assets = ASSETS
     base = {c: 0.0 for c in assets}
@@ -160,6 +242,14 @@ def simulate(
 
     def held(code: str) -> float:
         return base[code] + mid[code] + short[code] + sweep[code]
+
+    def rf_at(code: str, date) -> float:
+        if risk_factors is None or code not in risk_factors.columns:
+            return 1.0
+        try:
+            return float(risk_factors.at[date, code])
+        except (KeyError, TypeError, ValueError):
+            return 1.0
 
     def record(date, sleeve, code, side, shares, price):
         category = ("BASE" if sleeve == "BASE" else
@@ -234,14 +324,17 @@ def simulate(
             weight = weights[category] if weights else STRATEGY4_SHORT_WEIGHT
             state = float(states.at[date, selected])
             for code in pool:
-                targets[code] = weight * nav_open * state if code == selected else 0.0
+                targets[code] = (
+                    weight * nav_open * state * rf_at(selected, date)
+                    if code == selected else 0.0
+                )
         return targets
 
     def buy_underweight(book, sleeve, selection, states, weights, date, nav_open, mark_open):
         for category, pool in STRATEGY4_POOLS.items():
             selected = selection.at[date, category]
             weight = weights[category] if sleeve == "MID" else STRATEGY4_SHORT_WEIGHT
-            target = weight * nav_open * float(states.at[date, selected])
+            target = weight * nav_open * float(states.at[date, selected]) * rf_at(selected, date)
             current = sum(book[code] * mark_open[code] for code in pool)
             if target - current > EPS:
                 buy(book, sleeve, selected, target - current,
@@ -312,7 +405,7 @@ def simulate(
             price = open_df.at[date, code]
             if pd.isna(price):
                 continue
-            target = w * scale * nav_open
+            target = w * scale * rf_at(code, date) * nav_open
             current = base[code] * price
             if current > target + EPS:
                 sell(base, "BASE", code, current - target, float(price), date)
@@ -331,14 +424,43 @@ def simulate(
         buy_underweight(short, "SHORT", short_selection, daily_state,
                         None, date, nav_open, mark_open)
 
-        # 4) 补仓层
+        # 4) 补仓层（S8风：513100 风控触发时，补仓额度按 S8 原始额度×0.5）
         if sweep_code:
+            raw_base_total = 0.0
+            for c, w in base_weights.items():
+                if w <= 0:
+                    continue
+                sc = 1.0
+                if base_scales and c in base_scales:
+                    sc = float(base_scales[c][i])
+                raw_base_total += w * sc
+            raw_mid_total = 0.0
+            for cat in STRATEGY4_POOLS:
+                sel = mid_selection.at[date, cat]
+                if isinstance(sel, str):
+                    raw_mid_total += STRATEGY4_MID_WEIGHTS[cat] * float(weekly_state.at[date, sel])
+            raw_short_total = 0.0
+            for cat in STRATEGY4_POOLS:
+                sel = short_selection.at[date, cat]
+                if isinstance(sel, str):
+                    raw_short_total += STRATEGY4_SHORT_WEIGHT * float(daily_state.at[date, sel])
+            raw_sweep_weight = max(0.0, 1.0 - raw_base_total - raw_mid_total - raw_short_total)
+
             gate_on = True if sweep_gate is None else bool(sweep_gate[i])
             price = open_df.at[date, sweep_code]
             current = sweep[sweep_code] * price if pd.notna(price) else 0.0
+            sr = rf_at(sweep_code, date)
             if gate_on:
-                if cash > EPS and pd.notna(price):
-                    buy(sweep, "SWEEP", sweep_code, cash, float(price), date)
+                if sr >= 1.0 - EPS:
+                    if cash > EPS and pd.notna(price):
+                        buy(sweep, "SWEEP", sweep_code, cash, float(price), date)
+                else:
+                    desired = raw_sweep_weight * sr * nav_open
+                    if desired - current > EPS and pd.notna(price):
+                        buy(sweep, "SWEEP", sweep_code, desired - current, float(price), date)
+                    elif current - desired > EPS and pd.notna(price):
+                        sell(sweep, "SWEEP", sweep_code, current - desired,
+                             float(price), date, "SELL_SWEEP")
             elif sweep_exit and pd.notna(price) and current > EPS:
                 sell(sweep, "SWEEP", sweep_code, current, float(price), date, "SELL_SWEEP")
 
@@ -410,18 +532,32 @@ def simulate(
 def next_targets(
     mid_selection, short_selection, weekly_macd, daily_macd,
     last_date, nav: float, fee_scale_last: float, gate_last: bool,
+    risk_last: dict[str, float] | None = None,
 ) -> dict:
-    """按 T 日收盘信号推算 T+1 开盘的理论目标仓位（按层级拆分）。"""
+    """按 T 日收盘信号推算 T+1 开盘的理论目标仓位（按层级拆分）。
+
+    risk_last: {code: 1.0/0.5}；513100/501225 触发月线风控时最终仓位×0.5。
+    """
+    risk_last = risk_last or {}
+
+    def rf(code: str) -> float:
+        return float(risk_last.get(code, 1.0))
+
     layers = {"base": [], "mid": [], "short": [], "sweep": []}
     totals = {"base": 0.0, "mid": 0.0, "short": 0.0, "sweep": 0.0}
+    raw_totals = {"base": 0.0, "mid": 0.0, "short": 0.0}
 
     for code, w in BASE_WEIGHTS.items():
         scale = fee_scale_last if code == FEE else 1.0
-        weight = w * scale
+        raw_weight = w * scale
+        raw_totals["base"] += raw_weight
+        factor = rf(code)
+        weight = raw_weight * factor
         layers["base"].append({
             "code": code, "alias": ASSET_ALIAS.get(code, code),
             "name": ASSET_NAMES.get(code, code),
             "weight": weight, "enabled": scale > 0,
+            "risk_factor": factor,
             "rule": ("收盘 > MA32" if code == FEE else "每日拉回 20%"),
         })
         totals["base"] += weight
@@ -429,37 +565,46 @@ def next_targets(
     for cat in STRATEGY4_POOLS:
         code = mid_selection.at[last_date, cat]
         state = float(weekly_macd.at[last_date, code])
-        weight = STRATEGY4_MID_WEIGHTS[cat] * state
+        raw_weight = STRATEGY4_MID_WEIGHTS[cat] * state
+        raw_totals["mid"] += raw_weight
+        factor = rf(code)
+        weight = raw_weight * factor
         layers["mid"].append({
             "pool": cat, "pool_name": POOL_LABEL[cat],
             "code": code, "alias": ASSET_ALIAS.get(code, code),
             "name": ASSET_NAMES.get(code, code),
             "state": state, "quota": STRATEGY4_MID_WEIGHTS[cat],
-            "weight": weight,
+            "weight": weight, "risk_factor": factor,
         })
         totals["mid"] += weight
 
     for cat in STRATEGY4_POOLS:
         code = short_selection.at[last_date, cat]
         state = float(daily_macd.at[last_date, code])
-        weight = STRATEGY4_SHORT_WEIGHT * state
+        raw_weight = STRATEGY4_SHORT_WEIGHT * state
+        raw_totals["short"] += raw_weight
+        factor = rf(code)
+        weight = raw_weight * factor
         layers["short"].append({
             "pool": cat, "pool_name": POOL_LABEL[cat],
             "code": code, "alias": ASSET_ALIAS.get(code, code),
             "name": ASSET_NAMES.get(code, code),
             "state": state, "quota": STRATEGY4_SHORT_WEIGHT,
-            "weight": weight,
+            "weight": weight, "risk_factor": factor,
         })
         totals["short"] += weight
 
-    sweep_weight = 0.0
+    sweep_raw = 0.0
     if gate_last:
-        sweep_weight = max(0.0, 1.0 - totals["base"] - totals["mid"] - totals["short"])
+        sweep_raw = max(0.0, 1.0 - raw_totals["base"] - raw_totals["mid"] - raw_totals["short"])
+    sweep_factor = rf(BASE)
+    sweep_weight = sweep_raw * sweep_factor
     layers["sweep"].append({
         "code": BASE, "alias": ASSET_ALIAS.get(BASE, BASE),
         "name": ASSET_NAMES.get(BASE, BASE),
         "weight": sweep_weight,
         "enabled": bool(gate_last),
+        "risk_factor": sweep_factor,
         "rule": "513100 日收盘同时 > EMA8 与 EMA13 时补满",
     })
     totals["sweep"] = sweep_weight
@@ -482,6 +627,10 @@ def next_targets(
         }
 
     total = sum(totals.values())
+    risk_control = {
+        code: {"triggered": bool(rf(code) < 1.0 - EPS), "factor": rf(code)}
+        for code in RISK_CODES
+    }
     return {
         "layers": layers,
         "layer_totals": totals,
@@ -490,6 +639,7 @@ def next_targets(
         "by_category": _by_category(targets),
         "total_position": total,
         "cash": max(0.0, 1.0 - total),
+        "risk_control": risk_control,
     }
 
 
@@ -545,11 +695,12 @@ def run(
                             ("ma", FEE_MA_WINDOW)).astype(float)
     gate = rule_signal(frames[BASE]["close"], calendar, dates,
                        ("ema", GATE_EMA_FAST, GATE_EMA_SLOW))
+    risk_exec, risk_last_factors, risk_last_details = build_monthly_risk(dates)
 
     if monthly_mdd_threshold is None:
-        name = "S8"
+        name = "S8风"
     else:
-        name = f"S8-{abs(int(round(monthly_mdd_threshold * 100)))}"
+        name = f"S8风-{abs(int(round(monthly_mdd_threshold * 100)))}"
 
     res = simulate(
         open_df, close_df, dates, mid_sel, short_sel,
@@ -560,6 +711,7 @@ def run(
         sweep_code=BASE,
         sweep_gate=gate.to_numpy(),
         monthly_mdd_threshold=monthly_mdd_threshold,
+        risk_factors=risk_exec,
     )
 
     last = dates[-1]
@@ -567,7 +719,8 @@ def run(
     fee_last = float(fee_scale.iloc[-1])
     gate_last = bool(gate.iloc[-1])
     nxt = next_targets(mid_sel, short_sel, weekly_macd, daily_macd,
-                       last, nav_last, fee_last, gate_last)
+                       last, nav_last, fee_last, gate_last,
+                       risk_last=risk_last_factors)
 
     weights_last = res["weights"].iloc[-1].to_dict()
     positions = {}
@@ -583,7 +736,7 @@ def run(
     payload: dict[str, Any] = {
         "strategy": name,
         "meta": {
-            "name": "策略S8_费半过滤补仓" if name == "S8" else f"策略{name}",
+            "name": (f"策略{name}_月线风控"),
             "start": dates[0].date().isoformat(),
             "end": last.date().isoformat(),
             "next_date": next_trading_day(last).date().isoformat(),
@@ -597,6 +750,7 @@ def run(
                 "mid": STRATEGY4_MID_WEIGHTS,
                 "short": STRATEGY4_SHORT_WEIGHT,
                 "sweep": "513100 日收盘 > EMA8 且 > EMA13 时补满空闲现金",
+                "risk": RISK_RULE,
                 "freeze": (f"自然月内回撤 ≤ {monthly_mdd_threshold:.0%} 清仓至下月"
                            if monthly_mdd_threshold is not None else None),
             },
@@ -622,7 +776,16 @@ def run(
             "date": next_trading_day(last).date().isoformat(),
             "gate_on": gate_last,
             "fee_scale": fee_last,
+            "risk_factors": risk_last_factors,
+            "risk_details": risk_last_details,
             **nxt,
+        },
+        "risk_control": {
+            "codes": list(RISK_CODES),
+            "factor": RISK_FACTOR,
+            "rule": RISK_RULE,
+            "last": risk_last_details,
+            "last_factors": risk_last_factors,
         },
         "freeze": res["freeze"],
     }
@@ -658,11 +821,12 @@ def run_variant(name: str) -> dict:
     """name: s8 / s8-4 / s8-6 / s8-8"""
     key = name.lower().replace("_", "-")
     mapping = {
-        "s8": None, "s8-0": None,
+        "s8": None, "s8-0": None, "s8风": None, "s8风-0": None,
         "s8-4": -0.04, "s8-6": -0.06, "s8-8": -0.08,
+        "s8风-4": -0.04, "s8风-6": -0.06, "s8风-8": -0.08,
     }
     if key not in mapping:
-        raise ValueError(f"未知变体: {name}（可选 s8 / s8-4 / s8-6 / s8-8）")
+        raise ValueError(f"未知变体: {name}（可选 s8风 / s8风-4 / s8风-6 / s8风-8）")
     return run(monthly_mdd_threshold=mapping[key])
 
 

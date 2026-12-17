@@ -3653,7 +3653,7 @@
         <!-- S8 回测输出 -->
         <div class="card" id="s8Card">
             <div class="hist-head">
-                <div class="hist-title"><span id="s8Title">回测输出（S8 次日目标）</span> <span class="hist-sub" id="s8Status">加载中…</span></div>
+                <div class="hist-title"><span id="s8Title">回测输出（S8风 次日目标）</span> <span class="hist-sub" id="s8Status">加载中…</span></div>
                 <div class="hist-actions">
                     <button type="button" class="btn btn-sm" id="s8SingleBtn" style="display:none;">允许单源回测</button>
                     <button type="button" class="btn btn-sm" id="s8ReloadBtn">重新生成</button>
@@ -7413,6 +7413,14 @@
             const hasOrders = !plan || plan.hasOrders !== false;
             const endLabel = (plan && plan.end) || (data && data.meta && data.meta.end) || "—";
             const nextLabel = (plan && plan.next) || nx.date || "—";
+            const riskInfo = nx.risk_control || {};
+            const riskOn = code => {
+                if (riskInfo[code]) return !!riskInfo[code].triggered;
+                const lf = (data && data.risk_control && data.risk_control.last_factors) || {};
+                return Number(lf[code]) > 0 && Number(lf[code]) < 1;
+            };
+            const riskTag = it => (it && Number(it.weight) > 0
+                && it.risk_factor != null && Number(it.risk_factor) < 1) ? "月线风控×0.5" : "";
 
             lines.push(row("期末日期（已收盘）", endLabel));
             lines.push(row("期末日期次日", nextLabel));
@@ -7446,16 +7454,20 @@
             lines.push(blank());
             lines.push(section("长线（底仓，" + base.length + " 个）"));
             base.forEach(it => {
-                let note = "";
+                const notes = [];
                 if (!it.enabled) {
-                    note = "（" + (String(it.rule || "").indexOf("MA32") >= 0 ? "MA32 关闭，清仓" : "未启用") + "）";
+                    notes.push(String(it.rule || "").indexOf("MA32") >= 0 ? "MA32 关闭，清仓" : "未启用");
                 }
+                if (riskTag(it)) notes.push(riskTag(it));
+                const note = notes.length ? "（" + notes.join("；") + "）" : "";
                 lines.push(row("长线-" + it.alias + " " + it.code, s8Pct(it.weight) + note));
             });
             lines.push(row("长线小计", s8Pct(totals.base)));
             lines.push(section("补仓层（0~45%）"));
             sweep.forEach(it => {
-                const note = it.enabled ? "（gate 开启）" : "（gate 关闭：收盘 < EMA8 且 < EMA13）";
+                const notes = [it.enabled ? "gate 开启" : "gate 关闭：收盘 < EMA8 且 < EMA13"];
+                if (riskTag(it)) notes.push(riskTag(it));
+                const note = "（" + notes.join("；") + "）";
                 lines.push(row("补仓-" + it.alias + " " + it.code, s8Pct(it.weight) + note));
             });
             lines.push(row("补仓小计", s8Pct(totals.sweep)));
@@ -7473,9 +7485,11 @@
             lines.push(section("中线（周线 MACD，" + mid.length + " 池）"));
             mid.forEach(it => {
                 const state = Number(it.state) || 0;
-                const note = state > 0
-                    ? "（额度 " + s8PctTrim(it.quota) + " × state " + s8PctTrim(state) + "）"
-                    : "（选中，state " + s8PctTrim(state) + "）";
+                let note = state > 0
+                    ? "（额度 " + s8PctTrim(it.quota) + " × state " + s8PctTrim(state)
+                    : "（选中，state " + s8PctTrim(state);
+                if (riskTag(it)) note += "，" + riskTag(it);
+                note += "）";
                 lines.push(row("中线-" + it.pool + "池 " + it.alias + " " + it.code, s8Pct(it.weight) + note));
             });
             lines.push(row("中线小计", s8Pct(totals.mid)));
@@ -7483,8 +7497,9 @@
 
             lines.push(section("短线（日线 MACD，" + short.length + " 池）"));
             short.forEach(it => {
+                const note = "（state " + s8PctTrim(it.state) + (riskTag(it) ? "，" + riskTag(it) : "") + "）";
                 lines.push(row("短线-" + it.pool + "池 " + it.alias + " " + it.code,
-                    s8Pct(it.weight) + "（state " + s8PctTrim(it.state) + "）"));
+                    s8Pct(it.weight) + note));
             });
             lines.push(row("短线小计", s8Pct(totals.short)));
             lines.push(blank());
@@ -7513,6 +7528,9 @@
                 }
                 else if (b > 0 && w === 0) note = "（仅底仓，无补仓）";
                 else if (b > 0 && w > 0) note = "（底仓" + s8PctCompact(b) + " + 补仓" + s8PctCompact(w) + "）";
+                if (riskOn(code) && Number(total) > 0) {
+                    note = note ? note.slice(0, -1) + "；月线风控×0.5）" : "（月线风控×0.5）";
+                }
                 return { label: (meta.alias || "") + " " + code, total: Number(total) || 0, note: note };
             });
             // 每天刷新 / 点击“重新生成”都会走到这里：按仓位大小降序，0% 也保留
@@ -8517,4 +8535,4 @@
 
 
 </html>
-<!-- 2026年12月8日 5 -->
+<!-- 2026年12月17日 1 -->
