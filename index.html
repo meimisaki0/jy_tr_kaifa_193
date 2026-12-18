@@ -7421,6 +7421,83 @@
             };
             const riskTag = it => (it && Number(it.weight) > 0
                 && it.risk_factor != null && Number(it.risk_factor) < 1) ? "月线风控×0.5" : "";
+            /* 与上个交易日（latest，期末日收盘）比较，列出仓位有变动的标的/层 */
+            const s8AdjustRows = sleeveMode => {
+                const prevPos = (data && data.latest && data.latest.positions) || {};
+                const prevLayers = (data && data.latest && data.latest.layers) || {};
+                const uni = {};
+                (nx.universe || []).forEach(it => { uni[it.code] = it; });
+                const labelOf = (code, fallback) => {
+                    const m = uni[code] || prevPos[code] || fallback || {};
+                    return ((m.alias || "") + " " + code).trim();
+                };
+                const EPS_W = 0.005;
+                const rows = [];
+                if (!sleeveMode) {
+                    const targets = nx.targets || {};
+                    const codes = [];
+                    Object.keys(targets).forEach(c => { if (codes.indexOf(c) < 0) codes.push(c); });
+                    Object.keys(prevPos).forEach(c => { if (codes.indexOf(c) < 0) codes.push(c); });
+                    codes.forEach(code => {
+                        const oldW = Number((prevPos[code] && prevPos[code].weight) || 0);
+                        const newW = Number(targets[code] != null ? targets[code] : 0);
+                        if (Math.abs(newW - oldW) < EPS_W) return;
+                        rows.push({ label: labelOf(code), newW: newW, oldW: oldW, newNote: "", oldNote: "" });
+                    });
+                } else {
+                    const defs = [
+                        { g: "base", items: base, name: "底仓" },
+                        { g: "sweep", items: sweep, name: "补仓" },
+                        { g: "mid", items: mid, name: "中线" },
+                        { g: "short", items: short, name: "短线" }
+                    ];
+                    defs.forEach(def => {
+                        const map = {};
+                        def.items.forEach(it => { map[it.code] = it; });
+                        const codes = [];
+                        def.items.forEach(it => { if (codes.indexOf(it.code) < 0) codes.push(it.code); });
+                        Object.keys(prevLayers[def.g] || {}).forEach(c => {
+                            if (codes.indexOf(c) < 0) codes.push(c);
+                        });
+                        codes.forEach(code => {
+                            const it = map[code];
+                            const oldW = Number((prevLayers[def.g] || {})[code] || 0);
+                            const newW = it ? Number(it.weight) || 0 : 0;
+                            if (Math.abs(newW - oldW) < EPS_W) return;
+                            let newNote = def.name, oldNote = def.name;
+                            if (def.g === "base") {
+                                if (it) {
+                                    if (it.risk_factor != null && Number(it.risk_factor) < 1) newNote += " 月线风控×0.5";
+                                    else if (it.enabled === false) newNote += " MA32关闭";
+                                }
+                                if (oldW > 0) {
+                                    if (code === "513100" && oldW < 0.15) oldNote += " 月线风控×0.5";
+                                    else if (code === "501225" && oldW < 0.225) oldNote += " 月线风控×0.5";
+                                }
+                            } else if (def.g === "mid" || def.g === "short") {
+                                if (it) {
+                                    newNote += "-" + it.pool + "池 state " + s8PctTrim(it.state);
+                                    if (it.risk_factor != null && Number(it.risk_factor) < 1) newNote += " 月线风控×0.5";
+                                } else {
+                                    newNote += " state 0%";
+                                }
+                                if (it && it.quota) {
+                                    const st = Math.max(0, Math.min(1, oldW / (Number(it.quota) || 1)));
+                                    oldNote += "-" + it.pool + "池 state " + Math.round(st * 100) + "%";
+                                } else if (!oldW) {
+                                    oldNote += " state 0%";
+                                }
+                            } else if (def.g === "sweep") {
+                                if (it && it.risk_factor != null && Number(it.risk_factor) < 1) newNote += " 月线风控×0.5";
+                            }
+                            rows.push({ label: labelOf(code, it), newW: newW, oldW: oldW, newNote: newNote, oldNote: oldNote });
+                        });
+                    });
+                }
+                rows.sort((a, b) => (Math.abs(b.newW - b.oldW) - Math.abs(a.newW - a.oldW))
+                    || (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
+                return rows;
+            };
 
             lines.push(row("期末日期（已收盘）", endLabel));
             lines.push(row("期末日期次日", nextLabel));
@@ -7433,6 +7510,20 @@
             }
 
             const hasLayers = ["base", "sweep", "mid", "short"].some(k => Array.isArray(layers[k]));
+            const pushAdjustLines = () => {
+                const adj = s8AdjustRows(hasLayers);
+                lines.push(blank());
+                lines.push(section("与上个交易日调整"));
+                if (!adj.length) {
+                    lines.push(row("无调整", "与上个交易日仓位一致"));
+                    return;
+                }
+                adj.forEach(r => {
+                    const left = r.label + " " + s8Pct(r.newW) + (r.newNote ? "（" + r.newNote + "）" : "");
+                    const right = r.label + " " + s8Pct(r.oldW) + (r.oldNote ? "（" + r.oldNote + "）" : "");
+                    lines.push(row(left, right));
+                });
+            };
             if (!hasLayers) {
                 const targets = nx.targets || {};
                 const universe = {};
@@ -7448,6 +7539,7 @@
                 rows.forEach(it => lines.push(row(it.label, s8Pct(it.weight))));
                 lines.push(row("**次日总仓位**", "**" + s8Pct(nx.total_position) + "**"));
                 lines.push(row("现金", s8Pct(nx.cash)));
+                pushAdjustLines();
                 return lines.join("\n");
             }
 
@@ -7538,6 +7630,7 @@
             mergedRows.forEach(r => lines.push(row(r.label, s8Pct(r.total) + r.note)));
             lines.push(row("**次日总仓位**", "**" + s8Pct(nx.total_position) + "**"));
             lines.push(row("现金", s8Pct(nx.cash)));
+            pushAdjustLines();
             return lines.join("\n");
         }
         function s8ShowWarn(text) {
