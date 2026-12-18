@@ -13,11 +13,18 @@ $SiteId = "37n4fvekm46pv168fgq"          # https://193kaif.traesite.cn （开发
 $root = $PSScriptRoot
 if (-not $root) { $root = Split-Path -Parent $MyInvocation.MyCommand.Path }
 if (-not $root) { $root = (Get-Location).Path }
-$cli = "$env:USERPROFILE\.trae-cn\plugins\trae-remote-official\deployment\0.0.43\skills\deployment\bin\win32-x64\trae-deploy.exe"
+# 自动选择已安装的最新版部署 CLI（插件升级后版本号会变）
+$cliRoot = Join-Path $env:USERPROFILE ".trae-cn\plugins\trae-remote-official\deployment"
+$cli = Get-ChildItem $cliRoot -Directory -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^\d+(\.\d+)+$' } |
+    Sort-Object { [version]$_.Name } -Descending |
+    ForEach-Object { Join-Path $_.FullName "skills\deployment\bin\win32-x64\trae-deploy.exe" } |
+    Where-Object { Test-Path $_ } |
+    Select-Object -First 1
 $previousStaging = Join-Path $env:TEMP "trae-s8-site"
 $staging = Join-Path $env:TEMP ("trae-s8-site-" + [guid]::NewGuid().ToString("N"))
 
-if (-not (Test-Path $cli)) { throw "找不到 trae-deploy CLI：$cli" }
+if (-not $cli -or -not (Test-Path $cli)) { throw "找不到 trae-deploy CLI（目录：$cliRoot）" }
 
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 
