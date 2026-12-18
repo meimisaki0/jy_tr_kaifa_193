@@ -58,11 +58,24 @@ Copy-Item (Join-Path $root "icons") (Join-Path $staging "icons") -Recurse -Force
 $s8pySrc = Join-Path $root "v1\ETF_Portfolio_Backtest"
 $s8pyDst = Join-Path $staging "s8py"
 New-Item -ItemType Directory -Force -Path $s8pyDst | Out-Null
-foreach ($py in @("s8_daily.py", "s8_engine.py", "config.py", "strategy4.py", "metrics.py", "signals.py")) {
+# 运行模块（策略本体不再放这里，统一从 on_run_py/ 打包）
+foreach ($py in @("s8_daily.py", "config.py", "strategy4.py", "metrics.py", "signals.py")) {
     $p = Join-Path $s8pySrc $py
     if (-not (Test-Path $p)) { throw "缺少 S8 源码 $p" }
     Copy-Item $p (Join-Path $s8pyDst $py) -Force
 }
+# 策略插槽：on_run_py/ 必须存在，且只能有一个文件，且必须是 .py 文件
+$strategyDir = Join-Path $s8pySrc "on_run_py"
+if (-not (Test-Path $strategyDir -PathType Container)) { throw "缺少策略目录 $strategyDir" }
+$strategyEntries = @(Get-ChildItem $strategyDir -Force)
+if ($strategyEntries.Count -ne 1) {
+    $names = ($strategyEntries | ForEach-Object { $_.Name }) -join "、"
+    throw "策略目录 $strategyDir 必须且只能有 1 个文件，当前 $($strategyEntries.Count) 个（$names）"
+}
+if ($strategyEntries[0].PSIsContainer -or $strategyEntries[0].Extension -ine ".py") {
+    throw "策略目录 $strategyDir 只能放 .py 文件，当前为：$($strategyEntries[0].Name)"
+}
+Copy-Item $strategyDir (Join-Path $s8pyDst "on_run_py") -Recurse -Force
 New-Item -ItemType Directory -Force -Path (Join-Path $s8pyDst "data") | Out-Null
 Copy-Item (Join-Path $s8pySrc "data\raw") (Join-Path $s8pyDst "data\raw") -Recurse -Force
 # 容器 Python 依赖（numpy/pandas/akshare），build.sh 用 pip --target 装进 dist/pylibs 随包发布
@@ -116,7 +129,7 @@ Write-Host "[deploy] 创建部署 (site=$SiteId) ..."
 $createArgs = @(
     "deployments", "create", "--site-id", $SiteId,
     "--title", "193开发 - 单文件策略热替换",
-    "--description", "Source: jy_tr_kaifa_193. s8_daily.py 通过统一契约动态加载单个回测文件，默认 s8_engine.py，可用 S8_STRATEGY_FILE 指定其他文件；策略声明 CODES 并实现 run()，输出严格校验，失败不覆盖旧数据。前端按 strategy 动态显示标题，无 layers 时降级为通用 targets 表。保留后端开机/定时自动刷新与云同步。dev only，禁止生产站。",
+    "--description", "Source: jy_tr_kaifa_193. s8_daily.py 固定从 on_run_py/ 加载策略：该目录必须且只能有 1 个 .py 文件（当前 s8_engine.py = S8风）；策略声明 CODES 并实现 run()，输出严格校验，失败不覆盖旧数据。前端按 strategy 动态显示标题，无 layers 时降级为通用 targets 表。保留后端开机/定时自动刷新与云同步。dev only，禁止生产站。",
     "--type", "function-web", "--source-dir", $staging,
     "--execution-config", $cfgDst, "--app-tags", "123,234"
 )

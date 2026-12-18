@@ -28,7 +28,8 @@ s8-deploy.ps1     # 开发站部署脚本（固定 Site ID，禁止生产站；�
 s8-update.ps1     # 本地更新入口：跑 Python 回测 → 更新根 s8.json → 调 s8-deploy.ps1
 s8-save-env.ps1   # 把当前会话 TRAE_*/COZE_* 环境变量快照到本机（计划任务用）
 s8-run-scheduled.ps1  # 计划任务入口：注入环境快照后调用 s8-update.ps1
-v1/ETF_Portfolio_Backtest/  # S8 策略源码唯一位置（s8_daily.py、s8_engine.py、依赖模块、data/raw/*.csv）
+v1/ETF_Portfolio_Backtest/  # 回测根目录：s8_daily.py、依赖模块、data/raw/*.csv；on_run_py/ 为策略插槽
+v1/ETF_Portfolio_Backtest/on_run_py/  # 运行策略目录：必须且只能有 1 个文件，且必须是 .py（当前 s8_engine.py = S8风）
 .coze、test.txt    # 平台/调试遗留文件
 ```
 
@@ -76,18 +77,21 @@ v1/ETF_Portfolio_Backtest/  # S8 策略源码唯一位置（s8_daily.py、s8_eng
 
 ### 定位与不变量
 
-- S8 是 Python 回测策略，负责计算「次日目标仓位」。**仓位计算唯一真源在 Python**；`server.js` 只做只读探测、新鲜度校验、定时触发与错误上报，不参与仓位计算。
-- **单源原则**：策略源码唯一位置是 `v1/ETF_Portfolio_Backtest/`。换策略只替换该目录下的单个回测文件（默认 `s8_engine.py`，或由环境变量 `S8_STRATEGY_FILE` 指定），**不得在仓库根目录或其他位置再存一份**（仓库根禁止出现 `s8py/`）。
-- 打包时由 `s8-deploy.ps1` 从 `v1/ETF_Portfolio_Backtest` 生成 `staging/s8py` 并拷入 `dist/s8py`；容器内 `server.js` 只读 `__dirname/s8py`。
-- **失败必须显式报错，绝不静默成功**：行情缺失、多源冲突、输出校验失败都返回非 0 退出码，且不覆盖上一份可用 `s8.json`。
+- S8（当前为 S8风 月线风控版）是 Python 回测策略，负责计算「次日目标仓位」。**仓位计算唯一真源在 Python**；`server.js` 只做只读探测、新鲜度校验、定时触发与错误上报，不参与仓位计算。
+- **策略插槽 `on_run_py/`（硬约束）**：以后要运行的回测策略**都只放在 `v1/ETF_Portfolio_Backtest/on_run_py/`**，`s8_daily.py` 固定扫描该目录并加载其中唯一的文件。该目录**必须且只能有 1 个文件，且必须是 `.py` 文件**；文件数为 0、大于 1 或存在非 `.py` 文件时，`s8_daily.py` 直接报错退出，不生成仓位。换策略 = 替换该目录里唯一的 `.py` 文件（当前为 `s8_engine.py`）。
+- `s8_daily.py` 已设置 `sys.dont_write_bytecode = True`，防止加载策略时在 `on_run_py/` 生成 `__pycache__` 破坏「只有一个文件」约束。
+- **外层兼容副本**：`v1/ETF_Portfolio_Backtest/s8_engine.py` 保留，仅供本地脚本（`s8_export.py` / `s8_server.py`）`import s8_engine` 使用，**不是运行时策略来源**；修改策略以 `on_run_py/` 为准（可同步外层副本，但运行时只认 `on_run_py/`）。**不得在仓库根目录再放 `s8py/`**。
+- 打包时由 `s8-deploy.ps1` 从 `v1/ETF_Portfolio_Backtest` 生成 `staging/s8py`：运行模块（`s8_daily.py`、`config.py`、`strategy4.py`、`metrics.py`、`signals.py`）放 `s8py/` 根目录，策略目录整体打包为 `s8py/on_run_py/`，并校验其中只能有 1 个 `.py` 文件；容器内 `server.js` 只读 `__dirname/s8py`，运行时复制到 `/tmp/s8run`（复制前先清空该目录）。
+- **失败必须显式报错，绝不静默成功**：策略目录不合规、行情缺失、多源冲突、输出校验失败都返回非 0 退出码，且不覆盖上一份可用 `s8.json`。
 
 ### 文件职责
 
 | 文件 | 职责 |
 | --- | --- |
-| `v1/ETF_Portfolio_Backtest/s8_daily.py` | 日报入口：确定期末日 → 补齐行情 → 多源交叉校验 → 加载策略 `run()` → 校验输出契约 → 写 `web/s8.json` 并 `--also-copy` |
-| `v1/ETF_Portfolio_Backtest/s8_engine.py` | 默认策略文件（S8），也是「单文件热替换」插槽 |
-| `v1/ETF_Portfolio_Backtest/config.py` / `strategy4.py` / `metrics.py` / `signals.py` | S8 策略依赖模块（池子、权重、指标等） |
+| `v1/ETF_Portfolio_Backtest/s8_daily.py` | 日报入口：确定期末日 → 补齐行情 → 多源交叉校验 → 从 `on_run_py/` 加载唯一策略并 `run()` → 校验输出契约 → 写 `web/s8.json` 并 `--also-copy` |
+| `v1/ETF_Portfolio_Backtest/on_run_py/` | **运行策略目录**：必须且只能有 1 个 `.py` 文件；当前为 `s8_engine.py`（S8风 月线风控） |
+| `v1/ETF_Portfolio_Backtest/s8_engine.py` | 外层兼容副本（与 `on_run_py/s8_engine.py` 同步），仅供 `s8_export.py` / `s8_server.py` 等本地脚本 import；运行时不用它 |
+| `v1/ETF_Portfolio_Backtest/config.py` / `strategy4.py` / `metrics.py` / `signals.py` | S8 策略依赖模块（池子、权重、指标等），留在回测根目录供策略 import |
 | `v1/ETF_Portfolio_Backtest/data/raw/{code}.csv` | 14 只 ETF 历史行情（只追加；文件缺失时 `bootstrap_full_history` 自动全量补建） |
 | `v1/ETF_Portfolio_Backtest/data/manual_quotes.json` | 所有在线源失败时的人工补数兜底（`{code: {date, open, close}}`，支持同标的数组多行） |
 | `s8-sources.js` | 4 个行情源实时探测（只读、30 秒缓存、独立超时/报错），供页面「行情源」状态显示 |
@@ -99,7 +103,7 @@ v1/ETF_Portfolio_Backtest/  # S8 策略源码唯一位置（s8_daily.py、s8_eng
 
 ### 策略文件契约（单文件热替换）
 
-策略文件（默认 `s8_engine.py`）必须提供：
+`on_run_py/` 下唯一的 `.py` 文件（当前 `s8_engine.py`）必须提供：
 
 ```python
 CODES = ["513100", "501225", ...]   # 6 位标的代码列表，日报据此补齐行情
@@ -119,13 +123,14 @@ def run() -> dict:
     }
 ```
 
+- **目录约束**：`on_run_py/` 里只能放这一个 `.py` 文件；不得放第二个文件、说明文档、数据文件或子目录（否则 `load_strategy()` 报错）。策略如需读取 `data/raw/{code}.csv`，应兼容策略位于子目录的布局（`s8_engine.py` 的 `_data_raw_dir()` 会向上查找回测根目录）。
 - 可选接口：`next_trading_day(pd.Timestamp) -> pd.Timestamp`（缺省时回退为「下一个工作日」）。
 - `s8_daily.py` 的 `validate_payload()` 在写文件前校验：`meta.end` 等于目标交易日、`next.date` 等于下一交易日、`targets` 非空且每项在 `[0,1]`、`total_position == sum(targets)`、`cash == 1 - total_position`。任一失败 → 退出且不覆盖旧 `s8.json`。
 - 新策略若使用新标的，必须已有 `data/raw/{code}.csv` 历史（可先用下载脚本生成）；日报只做追加与缺失时全量补建。
 
 ### 日报流程（`s8_daily.py`）
 
-1. 确定期末日：北京时间 15:05 后取当天，否则取上一个工作日；可用 `--date YYYYMMDD` 指定。
+1. 确定期末日：北京时间 15:05 后取当天，否则取上一个工作日；可用 `--date YYYYMMDD` 指定。随后从 `on_run_py/` 加载唯一的 `.py` 策略（目录内文件数 ≠ 1 或不是 `.py` 文件时直接报错退出）。
 2. 按 `CODES` 检查 `data/raw/{code}.csv` 是否已有期末日行情；缺失则走在线源补齐。
 3. 在线源（4 个，顺序：腾讯 → 万得 Wind → 新浪 → 东方财富）：万得需 `WIND_API_KEY`，未配置/失败时自动跳过，其余源照常工作；`data/raw/{code}.csv` 完全缺失时先 `bootstrap_full_history()` 全量重下（只在文件缺失时触发）。
 4. 多源交叉校验（同标的同交易日收盘价相对偏差上限 `0.003`）：
@@ -140,7 +145,7 @@ def run() -> dict:
 5. 抓取日志输出一行 `[SOURCES] {json}`（`sources`、`source_names`、`online_min`、`fetched_codes`、`single_source_codes`、`manual_codes`、`conflicts`、`allow_single_source` 等），供 `server.js` 解析并展示。
 6. 调用策略 `run()` → `validate_payload()` → 写 `web/s8.json`，`--also-copy <path>` 再复制一份（本地为仓库根 `s8.json`，容器为 `/tmp/s8live.json`）。
 
-命令行参数：`--date YYYYMMDD`、`--also-copy PATH`、`--allow-single-source`；环境变量：`S8_STRATEGY_FILE`（指定其他策略文件）、`S8_END_DATE`（由日报设置后传给策略）。
+命令行参数：`--date YYYYMMDD`、`--also-copy PATH`、`--allow-single-source`；环境变量：`S8_END_DATE`（由日报设置后传给策略）。策略文件固定来自 `on_run_py/`（无其他路径覆盖开关）。
 
 ### 容器内自动刷新（`server.js`）
 
@@ -187,7 +192,6 @@ node server.js
 | `PORTFOLIO_SYNC_UPSTREAM` | 上游同步服务地址（第三后端）；未配置 Supabase / GitHub 凭证时，仓位与历史读写转发到该同款服务的 `/api/portfolio`、`/api/history` |
 | `DEPLOY_RUN_PORT` | 服务监听端口；本地默认 5000，线上为 8000 |
 | `WIND_API_KEY` | 万得 Wind 行情源凭证（`s8-sources.js` 探测与 `s8_daily.py` 抓取使用；未配置则万得源显示「未配置」，其余源照常） |
-| `S8_STRATEGY_FILE` | 指定 S8 策略文件路径（默认 `s8_engine.py`；相对路径基于 `v1/ETF_Portfolio_Backtest/`） |
 
 `server.js` 启动时会依次尝试：已有环境变量 → `dotenv` → `coze_workload_identity` 读取项目环境变量。存储后端优先级为 Supabase → GitHub 私有仓库 → 上游同步服务 → 无；都不可用时应用仍可运行，但云端同步关闭（`/api/version` 中 `cloud_sync=false`）。当前新线上站点使用上游同步服务后端（`sync_backend: "upstream"`，上游为旧站点）。
 
@@ -219,7 +223,7 @@ node server.js
 
 ### 部署
 
-- **开发站（S8 自动回测部署目标）**：<https://193kaif.traesite.cn/>（Site ID `37n4fvekm46pv168fgq`，公开）。由 `s8-deploy.ps1` 部署：脚本固定站点 ID、**禁止指向生产站**；打包 `index.html server.js s8-sources.js s8.json sw.js package.json package-lock.json manifest.webmanifest icons/` + 从 `v1/ETF_Portfolio_Backtest` 生成的 `s8py/`（6 个 `.py` + `data/raw/*.csv`）+ `requirements.txt`；`build.sh` 执行 `npm ci` 并拷入 `dist/`；`run.sh` 设置 `PYTHONPATH=$(pwd)/pylibs` 后 `exec node server.js`；`execution-config.json` 从仓库 `.deploy/execution-config.json` 读取（缺失才回退本机临时缓存）。脚本顶部强制 UTF-8，避免非交互计划任务 GBK 乱码导致 JSON 解析失败。部署后校验 `/api/s8/probe`、`/api/s8/autorun`、`/s8.json`、`/api/s8/status`，失败如实上报。
+- **开发站（S8 自动回测部署目标）**：<https://193kaif.traesite.cn/>（Site ID `37n4fvekm46pv168fgq`，公开）。由 `s8-deploy.ps1` 部署：脚本固定站点 ID、**禁止指向生产站**；打包 `index.html server.js s8-sources.js s8.json sw.js package.json package-lock.json manifest.webmanifest icons/` + 从 `v1/ETF_Portfolio_Backtest` 生成的 `s8py/`（5 个运行模块 `s8_daily.py/config.py/strategy4.py/metrics.py/signals.py` + `on_run_py/` 策略目录 + `data/raw/*.csv`）+ `requirements.txt`；脚本会校验 `on_run_py/` 只能有 1 个 `.py` 文件；`build.sh` 执行 `npm ci` 并拷入 `dist/`；`run.sh` 设置 `PYTHONPATH=$(pwd)/pylibs` 后 `exec node server.js`；`execution-config.json` 从仓库 `.deploy/execution-config.json` 读取（缺失才回退本机临时缓存）。脚本顶部强制 UTF-8，避免非交互计划任务 GBK 乱码导致 JSON 解析失败。部署后校验 `/api/s8/probe`、`/api/s8/autorun`、`/s8.json`、`/api/s8/status`，失败如实上报。
 - **生产站**：<https://193shengchan.traesite.cn/>（Site ID `37n4iijoavs5skook81`，名称 `仓位管理器`，所有人可见；云端同步与历史仓位后端均为 `github`，私有数据仓库 `meimisaki0/jy_tr_shengchan_193_data`，`/api/version` 返回 `sync_backend: github`、`history_backend: github`、`sync_mode: shared`）。下方「修改功能后的标准工作流程」针对生产站；S8 相关改动走 `s8-deploy.ps1`（开发站），两者站点与脚本不同，**禁止混用**。
 - 类型：FunctionWeb（Node 20）；构建安装生产依赖，将 `server.js`、`index.html`、`manifest.webmanifest`、`sw.js`、`icons/` 与 `node_modules` 放入 `dist/`；`run.sh` 执行 `node server.js`，`execution-config.json` 中 `runtime.port = 5000`（`server.js` 监听 `DEPLOY_RUN_PORT || 5000`，绑定 `0.0.0.0`）。
 - 运行时云端存储：优先 Supabase 的 `COZE_SUPABASE_URL` + `COZE_SUPABASE_ANON_KEY`/`COZE_SUPABASE_SERVICE_ROLE_KEY`，其次是 GitHub 私有仓库后端的 `PORTFOLIO_GH_AUTH`（+ 可选 `PORTFOLIO_GH_REPO`、`PORTFOLIO_GH_PATH`），再次是上游同步服务 `PORTFOLIO_SYNC_UPSTREAM`。都未配置时 `/api/version` 返回 `cloud_sync: false`，应用降级为纯本地存储。**当前线上通过 `execution-config.json` 的 `runtime.environment` 注入 GitHub 三件套（`PORTFOLIO_GH_AUTH` 从本机 `git credential fill` 读取，绝不写入仓库或打印明文）。**
@@ -308,7 +312,7 @@ node server.js
 8. **缓存版本**：`sw.js` 的 `CACHE_NAME` 同步递增（当前 `pos-mgr-v22`），否则用户可能继续用旧缓存。
 9. **提交与部署**：改动完成提交并推送 `origin/main`；随后部署到目标站点，校验线上 `index.html` SHA256 与部署源一致、`/api/version` 正常，再向用户报告实际结果，不伪造部署状态。
 10. **只读契约**：不要绕过 `window.__APP_READONLY` 的 guest 只读限制，也不要在日志或文档中输出登录口令/密钥。
-11. **S8 单源**：策略源码只在 `v1/ETF_Portfolio_Backtest/`；换策略只替换单个回测文件（默认 `s8_engine.py`）；**禁止在仓库根补回 `s8py/`**。`s8-deploy.ps1` 负责从 `v1/` 生成 `dist/s8py`。
+11. **S8 单源与策略目录**：运行时策略只来自 `v1/ETF_Portfolio_Backtest/on_run_py/`，该目录**必须且只能有 1 个文件，且必须是 `.py` 文件**；换策略只替换该文件（当前 `s8_engine.py` = S8风）。外层 `v1/ETF_Portfolio_Backtest/s8_engine.py` 仅作本地脚本 import 兼容保留，不是运行来源，也不要删除。**禁止在仓库根补回 `s8py/`**；`s8-deploy.ps1` 负责从 `v1/` 生成 `dist/s8py`（含 `on_run_py/`）。
 12. **S8 失败语义**：Python 退出码 0=成功、2=行情缺失/抓取失败、3=单源暂停需人工放行；任何失败都不得覆盖旧 `s8.json`，`server.js` 不得把失败报告为成功。
 13. **S8 兼容性**：容器 Python 为 3.9 + pandas 2.2.3（`requirements.txt` 固定版本）。不要使用仅 pandas 3.x 支持的 API（例如 `DataFrame.join(suffixes=...)`，应改用 `merge(left_index=True, right_index=True)`）。
 14. **S8 与前端口径**：`s8-sources.js` 的实时探测与日报日 K 历史不是同一口径，判断数据是否可用以 `/api/s8/status` 的 `stale` 和 `/api/s8/autorun` 的 `last_ok` 为准。

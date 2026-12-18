@@ -61,7 +61,9 @@ ETF_Portfolio_Backtest/
 ├── strategies.py                # 入口：main.py 调 run_all()
 ├── main.py                     # python main.py 跑策略1~4
 │
-├── s8_engine.py                # ⭐ S8 回测引擎（网站集成版，无 _tmp_ 依赖）
+├── s8_engine.py                # S8风 回测引擎（外层兼容副本，供 s8_export.py / s8_server.py import；运行时不用它）
+├── on_run_py/                  # ⭐ 运行时策略插槽：必须且只能有 1 个 .py 文件（当前 s8_engine.py = S8风 月线风控）
+│   └── s8_engine.py            # ⭐ 网站日报实际加载的策略文件（换策略只替换此文件）
 ├── s8_export.py                # ⭐ 导出回测 JSON（静态托管用）
 ├── s8_server.py                # ⭐ S8 HTTP 接口（零依赖，标准库）
 ├── web/s8.json                 # 导出产物：s8_export.py 生成

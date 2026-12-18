@@ -1,8 +1,9 @@
 """每日更新当前策略的回测数据并导出次日目标仓位。
 
-策略是单个可替换 Python 文件，默认加载同目录 s8_engine.py；也可通过
-S8_STRATEGY_FILE 指定其他文件。策略须声明 CODES 并实现 run()，期末日通过
-S8_END_DATE 传入。只替换策略文件即可，无需修改日报、Node 服务或前端。
+策略是单个可替换 Python 文件，固定从同目录 on_run_py/ 加载：
+该目录必须且只能有一个文件，且必须是 .py 文件（当前为 s8_engine.py = S8风）。
+策略须声明 CODES 并实现 run()，期末日通过 S8_END_DATE 传入。
+替换 on_run_py/ 里的唯一 .py 文件即可换策略，无需修改日报、Node 服务或前端。
 
 流程：
     1. 确定目标交易日（今日 15:05 后取今日，否则取上一个工作日）
@@ -12,7 +13,7 @@ S8_END_DATE 传入。只替换策略文件即可，无需修改日报、Node 服
     3. 调用策略 run()，校验最小输出契约后写 web/s8.json
 
 用法：
-    python s8_daily.py                      # 默认 S8，更新到今天并导出
+    python s8_daily.py                      # 加载 on_run_py/ 唯一策略，更新到今天并导出
     python s8_daily.py --date 20261208      # 指定期末日
     python s8_daily.py --also-copy ..\\..\\s8.json   # 同时复制到网站根目录
     python s8_daily.py --allow-single-source        # 只有 1 个源时人工放行
@@ -32,22 +33,36 @@ from pathlib import Path
 
 import pandas as pd
 
+# 策略目录 on_run_py/ 只允许存在唯一的 .py 文件；禁止生成 __pycache__，否则会破坏该约束
+sys.dont_write_bytecode = True
+
 BASE_DIR = Path(__file__).resolve().parent
+STRATEGY_DIR = BASE_DIR / "on_run_py"
 RAW = BASE_DIR / "data" / "raw"
 SITE_JSON = BASE_DIR / "web" / "s8.json"
 MANUAL_PATH = BASE_DIR / "data" / "manual_quotes.json"
 KEEP = ["date", "open", "close", "high", "low", "volume", "amount"]
 
 
+def _find_strategy_file() -> Path:
+    """策略目录 on_run_py/ 必须存在，且只能有一个文件，只能是 .py 文件。"""
+    if not STRATEGY_DIR.is_dir():
+        raise RuntimeError(f"策略目录不存在：{STRATEGY_DIR}（请在该目录放置唯一的 .py 策略文件）")
+    entries = sorted(STRATEGY_DIR.iterdir(), key=lambda p: p.name)
+    if len(entries) != 1:
+        names = "、".join(p.name for p in entries) if entries else "空目录"
+        raise RuntimeError(
+            f"策略目录 {STRATEGY_DIR} 必须且只能有 1 个文件，当前 {len(entries)} 个（{names}）"
+        )
+    path = entries[0]
+    if not path.is_file() or path.suffix.lower() != ".py":
+        raise RuntimeError(f"策略目录 {STRATEGY_DIR} 只能放 .py 文件，当前为：{path.name}")
+    return path
+
+
 def load_strategy():
-    """加载单个回测文件；默认插槽为 s8_engine.py，也可用 S8_STRATEGY_FILE 指定路径。"""
-    configured = os.environ.get("S8_STRATEGY_FILE", "s8_engine.py")
-    path = Path(configured)
-    if not path.is_absolute():
-        path = BASE_DIR / path
-    path = path.resolve()
-    if not path.is_file():
-        raise RuntimeError(f"策略文件不存在：{path}")
+    """加载 on_run_py/ 下唯一的 .py 策略文件。"""
+    path = _find_strategy_file()
 
     spec = importlib.util.spec_from_file_location("_active_backtest_strategy", path)
     if spec is None or spec.loader is None:

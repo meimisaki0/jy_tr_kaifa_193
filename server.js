@@ -271,7 +271,10 @@ function s8CopyTree(src, dst) {
   }
 }
 function s8SyncRuntimeDir() {
-  if (!require('fs').existsSync(S8_PKG_DIR)) throw new Error('打包 s8py 目录不存在: ' + S8_PKG_DIR);
+  const fs = require('fs');
+  if (!fs.existsSync(S8_PKG_DIR)) throw new Error('打包 s8py 目录不存在: ' + S8_PKG_DIR);
+  // 先清空临时运行目录，避免旧版布局文件或 __pycache__ 残留干扰策略目录校验
+  try { fs.rmSync(S8_TMP_DIR, { recursive: true, force: true }); } catch (e) { /* ignore */ }
   s8CopyTree(S8_PKG_DIR, S8_TMP_DIR);
   return S8_TMP_DIR;
 }

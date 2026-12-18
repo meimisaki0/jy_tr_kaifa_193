@@ -26,8 +26,9 @@ src/storage/database/shared/
 ```
 
 ## 回测（S8）单源原则
-- 策略源码**唯一**保留在 `v1/ETF_Portfolio_Backtest/`；换策略只改该目录下的单个文件（默认 `s8_engine.py`，或用 `S8_STRATEGY_FILE` 指定），**不要**在别处再维护一份。
-- 仓库根**不得**出现 `s8py/`。部署时由 `s8-deploy.ps1`（或 Linux 等价脚本）从 `v1/ETF_Portfolio_Backtest` 生成 `staging/s8py` 并拷入 `dist/s8py`；`server.js` 只读产物内的 `s8py`，不读仓库根。
+- 运行策略只放在 `v1/ETF_Portfolio_Backtest/on_run_py/`，该目录**必须且只能有 1 个文件，且必须是 `.py` 文件**（当前为 `s8_engine.py` = S8风 月线风控版）；`s8_daily.py` 固定扫描该目录加载，换策略只替换这个文件。
+- 外层 `v1/ETF_Portfolio_Backtest/s8_engine.py` 保留作本地脚本 import 兼容，不是运行策略来源，不要删除。
+- 仓库根**不得**出现 `s8py/`。部署时由 `s8-deploy.ps1`（或 Linux 等价脚本）从 `v1/ETF_Portfolio_Backtest` 生成 `staging/s8py`（含 `on_run_py/`）并拷入 `dist/s8py`；`server.js` 只读产物内的 `s8py`，不读仓库根。
 - 部署前先 `git fetch` 并确认本地 `main` 与 `origin/main` 一致；部署后核对 `/api/s8/probe`（`py_dir_exists` 与 Python 依赖）、`/api/s8/autorun`（`last_ok`）、`/s8.json`（期末日与仓位），失败要如实上报，不得伪造成功。
 
 ## 核心功能

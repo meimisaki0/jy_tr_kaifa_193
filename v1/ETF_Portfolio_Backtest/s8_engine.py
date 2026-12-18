@@ -1,22 +1,34 @@
-"""S8 策略回测引擎（网站集成版）。
+"""S8风 策略回测引擎（网站集成版，月线风控）。
 
-网站单文件策略插槽：替换本文件即可更换策略，入口依赖 CODES 与 run()。
+网站单文件策略插槽：本文件位于 v1/ETF_Portfolio_Backtest/on_run_py/，
+该目录必须且只能有一个文件，且必须是 .py 文件；替换本文件即可更换策略。
+入口依赖 CODES 与 run()。
 对外接口：
     CODES = [...]                             # 日报需要补齐行情的 6 位标的代码
     run() -> dict                             # 完整 JSON 载荷；期末日从 S8_END_DATE 读取
-    run_variant(name) -> dict                 # s8 / s8-4 / s8-6 / s8-8（可选）
+    run_variant(name) -> dict                 # s8风 / s8风-4 / s8风-6 / s8风-8（可选）
     latest_only() -> dict                     # 只返回最新持仓 + 次日目标（可选）
 
-不依赖任何 _tmp_* 脚本，只依赖 config / strategy4 / metrics / signals。
+不依赖任何 _tmp_* 脚本，只依赖上级目录的 config / strategy4 / metrics / signals。
 
-S8 规则（审计口径）：
-    底仓  20% 513100（每日拉回 20%）+ 30% 501225（收盘 > MA32 才持有，否则 0）
-    中线  40%，N/K/O/A 四池每周选近5日涨幅第一，按周线 MACD state(0/0.5/1) 缩放
-    短线  10%，每日选股，按日线 MACD state(0/0.5/1) 缩放
-    补仓  当 513100 日收盘同时 > EMA8 与 EMA13 时，把全部剩余现金买入 513100
-    区间  2024-05-20 ~ 2026-12-07（666 交易日），万1.2 单边，100 股取整
+S8风 规则（按层）：
+    长线-长纳指补（513100 纳指ETF）：
+        标准 20% 底仓；空闲仓位 20%-100%：日线收盘同时站上 EMA8 与 EMA13 时才全买纳指，
+        否则持现金。
+        月线风控：月K盘中（含未收盘当月）收盘同时低于月线 EMA8、EMA13 时，最终仓位 ×0.5。
+    长线-技术长费半（501225 费半ETF）：
+        标准 30%：日线收盘在 MA32 上方持有 30%，在 MA32 下方清仓 0%。
+        月线风控：月K盘中（含未收盘当月）收盘同时低于月线 EMA8、EMA13 时，最终仓位 ×0.5。
+    中线-中线选股：
+        标准 40%：N/K/O/A 四个池子每周各挑涨幅第一的标的，
+        用周线 MACD 控制 0 / 50% / 100% 仓位。
+    短线-短线选股：
+        标准 10%：N/K/O/A 四个池子每天各挑涨幅第一的标的，
+        用日线 MACD 控制仓位（0 / 50% / 100%）。
+
+区间  2024-05-20 ~ 2026-12-07（666 交易日），万1.2 单边，100 股取整
 可选：
-    monthly_mdd_threshold=-0.04  自然月内回撤达阈值即清仓，至下月恢复（S8-4）
+    monthly_mdd_threshold=-0.04  自然月内回撤达阈值即清仓，至下月恢复（S8风-4）
 """
 from __future__ import annotations
 
@@ -137,6 +149,15 @@ def rule_signal(close_full: pd.Series, calendar, dates, rule) -> pd.Series:
 
 
 # ---------------------------------------------------------------- 月线风控（S8风）
+def _data_raw_dir() -> Path:
+    """定位 data/raw：兼容策略文件放在 on_run_py/ 或回测根目录两种布局。"""
+    here = Path(__file__).resolve().parent
+    for base in (here, here.parent):
+        if (base / "data" / "raw").is_dir():
+            return base / "data" / "raw"
+    return here.parent / "data" / "raw"
+
+
 def _monthly_risk_raw(code: str, dates: pd.DatetimeIndex):
     """逐日判断月线风控：当日收盘价作为「未收盘当月」的临时月K收盘，
     计算含当月的月线 EMA8/EMA13；收盘同时低于两条 EMA 记为触发。
@@ -144,7 +165,7 @@ def _monthly_risk_raw(code: str, dates: pd.DatetimeIndex):
     返回 (raw_signal: bool Series index=评估交易日, last_info: dict)。
     raw_signal 在 T 日收盘后可知，T+1 开盘生效。
     """
-    path = Path(__file__).resolve().parent / "data" / "raw" / f"{code}.csv"
+    path = _data_raw_dir() / f"{code}.csv"
     df = pd.read_csv(path, parse_dates=["date"])
     close = (
         df.dropna(subset=["close"])
@@ -219,7 +240,7 @@ def simulate(
     short_selection: pd.DataFrame,
     daily_state: pd.DataFrame,
     weekly_state: pd.DataFrame,
-    name: str = "S8",
+    name: str = "S8风",
     base_weights: dict | None = None,
     base_scales: dict | None = None,
     sweep_code: str | None = BASE,
@@ -228,7 +249,7 @@ def simulate(
     monthly_mdd_threshold: float | None = None,
     risk_factors: pd.DataFrame | None = None,
 ) -> dict:
-    """执行 S8 逐日回测；monthly_mdd_threshold 为 None 时不做月内熔断。
+    """执行 S8风 逐日回测；monthly_mdd_threshold 为 None 时不做月内熔断。
     risk_factors: index=dates, columns=标的代码，值为 1.0/0.5 的月线风控系数。"""
     base_weights = dict(base_weights or BASE_WEIGHTS)
     assets = ASSETS
@@ -684,7 +705,7 @@ def run(
     with_trades: bool = False,
     with_positions: bool = True,
 ) -> dict:
-    """跑一次 S8（或带月内熔断的变体），返回可直接 json.dumps 的载荷。"""
+    """跑一次 S8风（或带月内熔断的变体），返回可直接 json.dumps 的载荷。"""
     frames, open_df, close_df, dates, calendar, _start = load_panel()
     r5, r10 = build_rank_inputs(frames, calendar, dates)
     daily_state, weekly_state, daily_macd, weekly_macd = build_ema_states(
@@ -818,7 +839,7 @@ def run(
 
 
 def run_variant(name: str) -> dict:
-    """name: s8 / s8-4 / s8-6 / s8-8"""
+    """name: s8风 / s8风-4 / s8风-6 / s8风-8（s8 为兼容别名）"""
     key = name.lower().replace("_", "-")
     mapping = {
         "s8": None, "s8-0": None, "s8风": None, "s8风-0": None,
