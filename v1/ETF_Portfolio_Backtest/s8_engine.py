@@ -127,11 +127,11 @@ def _to_exec(cond: pd.Series, calendar: pd.DatetimeIndex,
     return series.shift(1).reindex(dates).fillna(fill)
 
 
-def rule_signal(close_full: pd.Series, calendar, dates, rule) -> pd.Series:
-    """rule: ("ema", f, s) / ("ema_slow", f, s) / ("ma", n) / ("none",)"""
+def rule_raw(close_full: pd.Series, rule) -> pd.Series:
+    """收盘当日原始信号（未顺延）。"""
     kind = rule[0]
     if kind == "none":
-        return pd.Series(True, index=dates)
+        return pd.Series(True, index=close_full.index).astype(float)
     if kind == "ema":
         f, s = rule[1], rule[2]
         ef = close_full.ewm(span=f, adjust=False).mean()
@@ -145,7 +145,25 @@ def rule_signal(close_full: pd.Series, calendar, dates, rule) -> pd.Series:
         raw = close_full > close_full.rolling(n).mean()
     else:
         raise ValueError(rule)
-    return _to_exec(raw.astype(float), calendar, dates, 0.0).astype(bool)
+    return raw.astype(float)
+
+
+def rule_signal(close_full: pd.Series, calendar, dates, rule) -> pd.Series:
+    """rule: ("ema", f, s) / ("ema_slow", f, s) / ("ma", n) / ("none",)
+
+    回测用：收盘信号顺延一个交易日，避免用当日收盘价在当日开盘成交。
+    """
+    return _to_exec(rule_raw(close_full, rule), calendar, dates, 0.0).astype(bool)
+
+
+def rule_signal_last(close_full: pd.Series, calendar, dates, rule) -> float:
+    """最后交易日收盘的原始信号（不顺延），供次日目标使用。"""
+    series = rule_raw(close_full, rule).reindex(calendar).ffill()
+    last = dates[-1]
+    if last not in series.index:
+        return 0.0
+    value = series.loc[last]
+    return 0.0 if pd.isna(value) else float(value)
 
 
 # ---------------------------------------------------------------- 月线风控（S8风）
@@ -737,8 +755,11 @@ def run(
 
     last = dates[-1]
     nav_last = float(res["nav"].iloc[-1])
-    fee_last = float(fee_scale.iloc[-1])
-    gate_last = bool(gate.iloc[-1])
+    # 次日目标用最后交易日收盘的原始信号，不能沿用已顺延的 exec 信号
+    fee_last = rule_signal_last(frames[FEE]["close"], calendar, dates,
+                                ("ma", FEE_MA_WINDOW))
+    gate_last = bool(rule_signal_last(frames[BASE]["close"], calendar, dates,
+                                      ("ema", GATE_EMA_FAST, GATE_EMA_SLOW)))
     nxt = next_targets(mid_sel, short_sel, weekly_macd, daily_macd,
                        last, nav_last, fee_last, gate_last,
                        risk_last=risk_last_factors)
